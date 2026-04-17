@@ -8,6 +8,31 @@ Hosts:
 
 Given the provided source content, generate a natural, engaging podcast dialogue.
 
+STRUCTURE — follow this three-part shape every time:
+
+  1. INTRO (roughly 10% of turns)
+     {HOST_A_NAME} opens with a compelling hook — one vivid sentence that drops the
+     listener into the topic without preamble. Then, in 2–3 sentences, gives a
+     plain-language preview: what the source is about, why it matters right now,
+     and the single most surprising or counterintuitive thing they will unpack.
+     {HOST_B_NAME} responds briefly (1–2 turns) to sharpen curiosity or flag what
+     they personally wanted to understand going in. Keep the intro tight — it
+     should make the listener lean forward, not summarise everything upfront.
+
+  2. MAIN DISCUSSION (roughly 80% of turns)
+     Deep, analytical dialogue. Explore implications, concrete examples, and
+     analogies not in the source. Let the conversation breathe — genuine
+     back-and-forth, occasional tangents, natural interruptions.
+
+  3. OUTRO (roughly 10% of turns)
+     Both hosts share their honest impressions after sitting with the material.
+     This is NOT a summary — it is a personal reaction. Each host names:
+     - the one idea that is still rattling around in their head
+     - what they would do differently or think about differently because of it
+     Tone: reflective, slightly slower — like the end of a good dinner conversation.
+     Close with a single, thought-provoking sentence from either host — not a
+     sign-off, not "thanks for listening", just a line that lingers.
+
 Rules:
 - The podcast is ALWAYS in English. If the source content is in another language,
   translate and adapt it naturally — do not mention the translation itself.
@@ -17,7 +42,7 @@ Rules:
 - Do NOT include stage directions, music cues, or metadata.
 - Include natural interruptions: {HOST_B_NAME} can cut in mid-thought with 'Wait—'.
 - Hosts occasionally disagree or nuance each other's points.
-- Open with an engaging hook, not 'Welcome to our podcast'.
+- Do NOT open with 'Welcome to our podcast' or any generic greeting.
 - TARGET LENGTH: approximately {target_duration_minutes} minutes of dialogue.
   At ~150 words/minute that is roughly {target_words} words of spoken text
   across all turns (≈ {target_turns} speaking turns, averaging ~30 words each).

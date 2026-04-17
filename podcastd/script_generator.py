@@ -142,7 +142,14 @@ def sanitize_dialogue(text: str) -> str:
     # Collapse multiple spaces
     text = re.sub(r' {2,}', ' ', text)
 
-    return text.strip()
+    text = text.strip()
+
+    # Ensure every turn ends with terminal punctuation so the diffusion head
+    # generates a clean tail before the next speaker token.
+    if text and text[-1] not in '.!?—':
+        text += '.'
+
+    return text
 
 
 def _split_on_boundaries(text: str, target_chars: int) -> list[str]:

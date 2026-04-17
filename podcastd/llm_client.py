@@ -77,7 +77,7 @@ async def _ollama_chat(
              model, url, use_stream, effective_num_predict)
 
     if not use_stream:
-        async with httpx.AsyncClient(timeout=180) as client:
+        async with httpx.AsyncClient(timeout=600) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()

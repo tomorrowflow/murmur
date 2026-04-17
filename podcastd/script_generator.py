@@ -64,11 +64,13 @@ def _resolve_target_minutes(target_length: str, content: str) -> int:
       - 6000–10000     → 24 min
       - > 10000 words  → 30 min
     """
-    fixed = {"short": 8, "medium": 15, "long": 30}
+    fixed = {"short": 8, "medium": 15, "long": 20}
     if target_length in fixed:
         return fixed[target_length]
 
-    # Auto: scale with content word count
+    # Auto: scale with content word count, capped at 20 min.
+    # VibeVoice-Large empirical ceiling for clean audio is ~20 min per
+    # generation call — beyond that KV state degrades at speaker boundaries.
     word_count = len(content.split())
     if word_count < 500:
         return 5
@@ -78,10 +80,8 @@ def _resolve_target_minutes(target_length: str, content: str) -> int:
         return 12
     elif word_count < 6000:
         return 18
-    elif word_count < 10000:
-        return 24
     else:
-        return 30
+        return 20
 
 
 def _num_predict_for_target(target_minutes: int) -> int:

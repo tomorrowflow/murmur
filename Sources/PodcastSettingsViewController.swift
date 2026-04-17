@@ -124,7 +124,7 @@ struct PodcastSettingsView: View {
                             Text("Auto (based on content)").tag("auto")
                             Text("Short (~8 min)").tag("short")
                             Text("Medium (~15 min)").tag("medium")
-                            Text("Long (~30 min)").tag("long")
+                            Text("Long (~20 min)").tag("long")
                         }
                         .labelsHidden()
                     }

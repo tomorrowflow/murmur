@@ -105,6 +105,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     private var podcastManager: PodcastManager?
     private var podcastOverlay: PodcastOverlayWindow?
     private var podcastInterruptActive = false
+    // Tracks whether the current podcast session has already been persisted
+    // to TranscriptionHistory — reset on each new startSession / dismiss.
+    private var savedCurrentPodcastToHistory = false
     private var sttPushToTalkActive = false
     private var bluetoothWarmingUp = false
     private var sttPushToTalkStartTime: Date?
@@ -617,7 +620,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             recordingManager.toggleRecording()
         } else {
             PTTTonePlayer.shared.playStartTone()
-            recordingManager.toggleRecording()
+            DispatchQueue.main.asyncAfter(deadline: .now() + PTTTonePlayer.shared.startToneDelayBeforeRecording()) {
+                recordingManager.toggleRecording()
+            }
         }
     }
 
@@ -686,7 +691,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             audioManager.toggleRecording()
         } else {
             PTTTonePlayer.shared.playStartTone()
-            audioManager.toggleRecording()
+            DispatchQueue.main.asyncAfter(deadline: .now() + PTTTonePlayer.shared.startToneDelayBeforeRecording()) { [weak self] in
+                self?.audioManager.toggleRecording()
+            }
         }
     }
 
@@ -1518,11 +1525,49 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         switch state {
         case .playing:
             startWaveformAnimation()
-        case .complete, .error, .idle:
+        case .complete:
             stopWaveformAnimation()
+            savePodcastToHistoryIfNeeded()
+        case .error, .idle:
+            stopWaveformAnimation()
+        case .disconnected:
+            // The podcast finished and the server dropped us — still worth
+            // preserving the audio+script locally.
+            savePodcastToHistoryIfNeeded()
         default:
             break
         }
+    }
+
+    /// Persist the current podcast's script + audio to history. Idempotent per
+    /// session so repeated .complete transitions (e.g. after a replay) don't
+    /// create duplicate entries.
+    private func savePodcastToHistoryIfNeeded() {
+        guard let manager = podcastManager, !savedCurrentPodcastToHistory else { return }
+        guard let overlay = podcastOverlay else { return }
+        let transcript = overlay.viewModel.transcript
+        guard !transcript.isEmpty else { return }
+        let title = overlay.viewModel.title.isEmpty ? "Podcast" : overlay.viewModel.title
+        let markdown = renderPodcastMarkdown(title: title, lines: transcript)
+        let audioData = manager.combinedAudioData()
+        TranscriptionHistory.shared.addPodcastEntry(
+            title: title,
+            markdown: markdown,
+            audioData: audioData
+        )
+        savedCurrentPodcastToHistory = true
+    }
+
+    private func renderPodcastMarkdown(title: String, lines: [ScriptLine]) -> String {
+        var md = "# Podcast: \(title)\n\n"
+        for line in lines {
+            if line.isInterruptMarker {
+                md += "\n---\n*Interrupt: \(line.text)*\n---\n\n"
+            } else {
+                md += "**\(line.speaker):** \(line.text)\n\n"
+            }
+        }
+        return md
     }
 
     func podcastDidUpdateTranscript(_ lines: [ScriptLine]) {
@@ -1543,6 +1588,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 
     func podcastDidUpdateChunkProgress(current: Int, total: Int) {
         podcastOverlay?.updateChunkProgress(current: current, total: total)
+    }
+
+    func podcastDidUpdateCacheStatus(canExport: Bool, hasAny: Bool) {
+        podcastOverlay?.updateCacheStatus(canExport: canExport, hasAny: hasAny)
     }
 
     func podcastDidError(_ message: String) {
@@ -1676,6 +1725,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             let preview = String(trimmed.prefix(200))
             NSLog("Podcast: starting session (type=\(contentType), length=\(content.count))")
             NSLog("Podcast: content preview: \(preview)")
+            savedCurrentPodcastToHistory = false
             manager.startSession(contentType: contentType, content: content)
         }
     }
@@ -1796,7 +1846,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         readAloudInterruptActive = true
         readAloudOverlay?.updateState(.listening)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + PTTTonePlayer.shared.startToneDelayBeforeRecording()) { [weak self] in
             guard let self = self, self.readAloudInterruptActive else { return }
             manager.beginInterrupt()
             self.stopTranscriptionIndicator()
@@ -1882,7 +1932,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         podcastOverlay?.updateState(.listening)
 
         // Delay interrupt + recording start slightly so the start tone is audible
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + PTTTonePlayer.shared.startToneDelayBeforeRecording()) { [weak self] in
             guard let self = self, self.podcastInterruptActive else { return }
             manager.beginInterrupt()
             self.stopTranscriptionIndicator()
@@ -2064,7 +2114,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         draftEditInterruptActive = true
         draftEditingOverlay?.updateState(.listening)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + PTTTonePlayer.shared.startToneDelayBeforeRecording()) { [weak self] in
             guard let self = self, self.draftEditInterruptActive else { return }
             manager.beginEditInterrupt()
             self.stopTranscriptionIndicator()

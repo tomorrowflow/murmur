@@ -38,7 +38,15 @@ class AudioTranscriptionManager {
     /// Used to detect when Bluetooth mic profile switch is complete.
     var onMicReady: (() -> Void)?
     private var micReadyFired = false
-    
+
+    // AirPods/HFP recovery: macOS posts AVAudioEngineConfigurationChange when
+    // a Bluetooth mic switches codec (A2DP→HFP), which auto-stops the engine
+    // before any buffer arrives. We restart it up to `maxConfigChangeRetries`
+    // times so the recording actually begins.
+    private var configChangeObserver: NSObjectProtocol?
+    private var configChangeRetries = 0
+    private let maxConfigChangeRetries = 3
+
     // Transcription state
     private var isTranscribing = false
     
@@ -134,10 +142,6 @@ class AudioTranscriptionManager {
         }
     }
 
-    private var useEchoCancellation: Bool {
-        UserDefaults.standard.bool(forKey: "audio.voiceProcessing")
-    }
-
     func startRecording() {
         isStartingRecording = true
         audioBuffer.removeAll()
@@ -155,10 +159,22 @@ class AudioTranscriptionManager {
             }
         }
 
-        if useEchoCancellation {
+        let mode = AudioDuckMode.current
+        if mode.ducksRecording {
             AudioDucker.shared.duck()
         }
-        startRecordingWithAVAudioEngine()
+        if mode.pausesMediaDuringRecording {
+            // Defer engine start until the pause snapshot resolves. The
+            // AVAudioEngine + Bluetooth profile switch can disrupt Now
+            // Playing state mid-snapshot — if the snapshot races ahead,
+            // it can read a transient "not playing" and skip the pause,
+            // letting the video resume itself when routing settles.
+            MediaRemoteController.shared.pause { [weak self] in
+                self?.startRecordingWithAVAudioEngine()
+            }
+        } else {
+            startRecordingWithAVAudioEngine()
+        }
     }
 
     private func startRecordingWithAVAudioEngine() {
@@ -166,9 +182,26 @@ class AudioTranscriptionManager {
         audioEngine = AVAudioEngine()
         inputNode = audioEngine.inputNode
         configureInputDevice()
+        configChangeRetries = 0
 
+        installInputTap()
+        registerConfigChangeObserver()
+
+        do {
+            audioEngine.prepare()
+            try audioEngine.start()
+            print("🎤 Recording started...")
+            isStartingRecording = false
+        } catch {
+            print("Failed to start audio engine: \(error)")
+            isRecording = false
+            isStartingRecording = false
+            removeConfigChangeObserver()
+        }
+    }
+
+    private func installInputTap() {
         let recordingFormat = inputNode.outputFormat(forBus: 0)
-        audioEngine.prepare()
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
             guard let self = self else { return }
 
@@ -224,23 +257,71 @@ class AudioTranscriptionManager {
                 }
             }
         }
+    }
+
+    private func registerConfigChangeObserver() {
+        removeConfigChangeObserver()
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleConfigurationChange()
+        }
+    }
+
+    private func removeConfigChangeObserver() {
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configChangeObserver = nil
+        }
+    }
+
+    private func handleConfigurationChange() {
+        guard isRecording else { return }
+        guard configChangeRetries < maxConfigChangeRetries else {
+            print("⚠️ Audio engine restart budget exhausted after Bluetooth codec switch")
+            removeConfigChangeObserver()
+            inputNode.removeTap(onBus: 0)
+            audioEngine.stop()
+            audioEngine.reset()
+            AudioDucker.shared.restore()
+            MediaRemoteController.shared.resumeIfWePaused()
+            isRecording = false
+            audioBuffer.removeAll()
+            delegate?.transcriptionDidFail(error: "Mic failed to start (Bluetooth audio device unstable). Try again or pick a different input device.")
+            return
+        }
+        configChangeRetries += 1
+        print("🔁 Audio engine config changed (Bluetooth codec switch?). Restart attempt \(configChangeRetries)/\(maxConfigChangeRetries)")
+
+        inputNode.removeTap(onBus: 0)
+        // Re-acquire input node — its format may have changed after the codec switch.
+        inputNode = audioEngine.inputNode
+        installInputTap()
 
         do {
+            audioEngine.prepare()
             try audioEngine.start()
-            print("🎤 Recording started...")
-            isStartingRecording = false
         } catch {
-            print("Failed to start audio engine: \(error)")
+            print("⚠️ Failed to restart audio engine after config change: \(error)")
+            // Schedule a retry on next config-change notification, or bail out
+            // if the engine refuses to come back up.
+            removeConfigChangeObserver()
             isRecording = false
-            isStartingRecording = false
+            AudioDucker.shared.restore()
+            MediaRemoteController.shared.resumeIfWePaused()
+            delegate?.transcriptionDidFail(error: "Failed to restart audio engine: \(error.localizedDescription)")
         }
     }
 
     func stopRecording() {
+        removeConfigChangeObserver()
         inputNode.removeTap(onBus: 0)
         audioEngine.stop()
         audioEngine.reset()
         AudioDucker.shared.restore()
+        MediaRemoteController.shared.resumeIfWePaused()
 
         // Remove Escape key monitor
         if let monitor = escapeKeyMonitor {
@@ -257,23 +338,34 @@ class AudioTranscriptionManager {
         }
     }
 
-    func cancelRecording() {
+    /// Cancel an in-flight recording.
+    /// - Parameter asSilence: when true, routes to `recordingWasSkippedDueToSilence`
+    ///   instead of `recordingWasCancelled`. Used by the auto-record silence
+    ///   timeout so the UI shows "skipped due to silence" rather than the
+    ///   louder "recording cancelled" notification.
+    func cancelRecording(asSilence: Bool = false) {
         isRecording = false
+        removeConfigChangeObserver()
         inputNode.removeTap(onBus: 0)
         audioEngine.stop()
         audioEngine.reset()
         AudioDucker.shared.restore()
+        MediaRemoteController.shared.resumeIfWePaused()
         audioBuffer.removeAll()
-        
+
         // Remove Escape key monitor
         if let monitor = escapeKeyMonitor {
             NSEvent.removeMonitor(monitor)
             escapeKeyMonitor = nil
         }
-        
-        print("Recording cancelled")
-        
-        delegate?.recordingWasCancelled()
+
+        print(asSilence ? "Recording cancelled — silence timeout" : "Recording cancelled")
+
+        if asSilence {
+            delegate?.recordingWasSkippedDueToSilence()
+        } else {
+            delegate?.recordingWasCancelled()
+        }
     }
     
     @MainActor
@@ -285,9 +377,12 @@ class AudioTranscriptionManager {
             return
         }
 
-        // Skip extremely short recordings to avoid spurious transcriptions
+        // Skip extremely short recordings to avoid spurious transcriptions.
+        // Anything under ~0.6s is almost always a stray double-tap or clipped
+        // start; Whisper/Parakeet hallucinate single tokens on zero-padded
+        // sub-second audio.
         let durationSeconds = Double(audioBuffer.count) / sampleRate
-        let minDurationSeconds: Double = 0.30
+        let minDurationSeconds: Double = 0.60
         if durationSeconds < minDurationSeconds {
             print("Recording too short (\(String(format: "%.2f", durationSeconds))s). Skipping transcription.")
             delegate?.recordingWasSkippedDueToSilence()
@@ -376,7 +471,7 @@ class AudioTranscriptionManager {
             isTranscribing = false
 
             if let firstResult = transcriptionResult.first {
-                var transcription = firstResult.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                let transcription = firstResult.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 handleTranscriptionResult(transcription)
             }
         } catch {
@@ -430,6 +525,12 @@ class AudioTranscriptionManager {
     @MainActor
     private func handleTranscriptionResult(_ rawTranscription: String) {
         let transcription = rawTranscription.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+        let durationSeconds = Double(audioBuffer.count) / sampleRate
+        if STTHallucinationFilter.isLikelyHallucination(transcription, audioDurationSeconds: durationSeconds) {
+            print("Skipping likely hallucination on short audio (\(String(format: "%.2f", durationSeconds))s): \"\(transcription)\"")
+            delegate?.recordingWasSkippedDueToSilence()
+            return
+        }
         if !transcription.isEmpty {
             finishTranscription(transcription)
         } else {
@@ -470,7 +571,11 @@ class AudioTranscriptionManager {
                     switch result {
                     case .success(let text):
                         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
+                        let duration = Double(buffer.count) / (self?.sampleRate ?? 16000)
+                        if STTHallucinationFilter.isLikelyHallucination(trimmed, audioDurationSeconds: duration) {
+                            print("Gemini fallback returned likely hallucination on short audio: \"\(trimmed)\"")
+                            self?.delegate?.recordingWasSkippedDueToSilence()
+                        } else if !trimmed.isEmpty {
                             print("Gemini fallback transcription succeeded")
                             self?.finishTranscription(trimmed)
                         } else {

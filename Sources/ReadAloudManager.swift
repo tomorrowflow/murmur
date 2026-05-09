@@ -13,6 +13,11 @@ protocol ReadAloudManagerDelegate: AnyObject {
     func readAloudDidUpdateStreamingAnswer(_ text: String)
     func readAloudDidUpdateTranslationStatus(_ status: String)
     func readAloudDidError(_ message: String)
+    func readAloudDidChangeMute(_ muted: Bool)
+}
+
+extension ReadAloudManagerDelegate {
+    func readAloudDidChangeMute(_ muted: Bool) {}
 }
 
 // MARK: - State
@@ -94,12 +99,29 @@ class ReadAloudManager {
     private(set) var isPaused: Bool = false
     private var currentPlayer: AVAudioPlayer?
 
+    /// When true, TTS still synthesises and the transcript still advances at
+    /// the natural sentence pace, but the AVAudioPlayer is muted. Lets the
+    /// user silence the read-along instantly without losing position.
+    /// Toggled from the overlay's mute button. Persists across sessions.
+    var isMuted: Bool {
+        get { UserDefaults.standard.bool(forKey: "readAloud.muted") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "readAloud.muted")
+            currentPlayer?.volume = newValue ? 0 : 1
+            delegate?.readAloudDidChangeMute(newValue)
+        }
+    }
+
     // Track current interrupt for partial Q&A saving
     private var currentInterruptQuestion: String = ""
     private var currentInterruptIndex: Int = 0
 
     // Audio collection for export
     private(set) var audioSegments: [Data] = []
+
+    // Bluetooth output is primed once per session by playing a brief silent
+    // buffer; subsequent chunks ride the warm path. Reset on stop.
+    private var hasPrimedBluetoothOutput = false
 
     // Escape key monitors
     private var escapeGlobalMonitor: Any?
@@ -116,7 +138,7 @@ class ReadAloudManager {
 
     // MARK: - Public API
 
-    func startReading(text: String) {
+    func startReading(text: String, skipTranslation: Bool = false) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             state = .error("No text to read")
             delegate?.readAloudDidError("No text to read")
@@ -125,14 +147,16 @@ class ReadAloudManager {
 
         reset()
         fullText = text
-        // Start with translating state — we need to detect language first
-        state = .translating
+        state = skipTranslation ? .reading : .translating
         installEscapeMonitor()
 
         readingTask = Task { [weak self] in
             guard let self = self else { return }
 
             let readText: String
+            if skipTranslation {
+                readText = text
+            } else {
             await MainActor.run {
                 self.delegate?.readAloudDidUpdateTranslationStatus("Detecting language...")
             }
@@ -155,6 +179,7 @@ class ReadAloudManager {
                 }
             } else {
                 readText = text
+            }
             }
 
             guard !Task.isCancelled else { return }
@@ -179,6 +204,40 @@ class ReadAloudManager {
         readingTask = nil
         answerTask = nil
         reset()
+    }
+
+    /// Play a brief silent buffer so the Bluetooth output device commits to a
+    /// playback profile before the real TTS starts. Without this, the first
+    /// half-sentence on AirPods is clipped while the A2DP→playback profile
+    /// switch happens.
+    private func primeBluetoothOutput() async {
+        let sampleRate: Double = 44100
+        let durationSeconds: Double = 0.8
+        let frameCount = AVAudioFrameCount(sampleRate * durationSeconds)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            return
+        }
+        buffer.frameLength = frameCount
+        // buffer is zero-filled by default (silence).
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+        } catch {
+            NSLog("ReadAloud: BT prime engine failed: \(error.localizedDescription)")
+            return
+        }
+        await withCheckedContinuation { continuation in
+            player.scheduleBuffer(buffer, at: nil, options: []) {
+                continuation.resume()
+            }
+            player.play()
+        }
+        engine.stop()
+        NSLog("ReadAloud: BT output primed")
     }
 
     // MARK: - Escape Key
@@ -636,6 +695,13 @@ class ReadAloudManager {
         // Collect audio for export
         audioSegments.append(data)
 
+        // Per user setting: pause Spotify/Music/Podcasts/etc. for the whole
+        // playback session. resumeIfWePaused() in the session-end path
+        // restores them. Idempotent — repeated chunks won't re-pause.
+        if AudioDuckMode.current.pausesMediaDuringPlayback {
+            MediaRemoteController.shared.pause()
+        }
+
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("readAloud_tts_\(UUID().uuidString).wav")
         try data.write(to: tempURL)
@@ -643,7 +709,22 @@ class ReadAloudManager {
 
         let player = try AVAudioPlayer(contentsOf: tempURL)
         player.prepareToPlay()
+        // Apply current mute state. Pacing still uses the real player
+        // duration so the transcript advances at the natural rate even
+        // while silenced.
+        player.volume = isMuted ? 0 : 1
         currentPlayer = player
+
+        // Bluetooth output (AirPods etc.) takes 1-2s to switch from A2DP to
+        // a profile that handles low-latency playback. Without a pre-warm,
+        // the first half-sentence gets clipped while the profile switches.
+        // A short silent priming buffer forces the switch before the real
+        // audio plays. Only on the first chunk of a session (subsequent
+        // chunks ride the already-warm path).
+        if !hasPrimedBluetoothOutput && AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth() {
+            await primeBluetoothOutput()
+            hasPrimedBluetoothOutput = true
+        }
 
         // If already paused, don't start playing yet
         if !isPaused {
@@ -729,6 +810,10 @@ class ReadAloudManager {
         readingTask = nil
         answerTask = nil
         answerTTSTask = nil
+        // If we paused the user's media to talk, resume it now. Idempotent —
+        // safe even if reset() runs before any playback (no-op).
+        MediaRemoteController.shared.resumeIfWePaused()
+        hasPrimedBluetoothOutput = false
         fullText = ""
         sentences = []
         currentSentenceIndex = 0

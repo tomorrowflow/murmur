@@ -20,8 +20,18 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var elapsedSeconds: Int = 0
     @Published var targetAppIcon: NSImage?
     @Published var targetAppName: String?
+    /// Where the transcription will be pasted — typically the terminal
+    /// window's title and/or cwd. When non-nil, a small footer appears on
+    /// the overlay so the user can tell which Claude session / window
+    /// they're speaking into. Cleared on dismiss so each recording starts
+    /// fresh.
+    @Published var targetWindowDetail: String?
 
     var onDismiss: (() -> Void)?
+    /// Invoked when the user clicks the X button on the overlay. If set, the
+    /// button calls this instead of `dismiss()` directly, giving the owner a
+    /// chance to cancel the underlying recording before hiding the panel.
+    var onUserClose: (() -> Void)?
 
     private var autoDismissTimer: Timer?
     private var recordingTimer: Timer?
@@ -58,6 +68,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
         errorText = ""
         targetAppIcon = nil
         targetAppName = nil
+        targetWindowDetail = nil
         onDismiss?()
     }
 
@@ -114,7 +125,13 @@ struct AudioTranscriptionOverlayView: View {
 
                 stateIndicator
 
-                Button(action: { viewModel.dismiss() }) {
+                Button(action: {
+                    if let onUserClose = viewModel.onUserClose {
+                        onUserClose()
+                    } else {
+                        viewModel.dismiss()
+                    }
+                }) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.secondary)
@@ -192,6 +209,27 @@ struct AudioTranscriptionOverlayView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
             }
+
+            // Target footer — tells the user where the transcription will
+            // land. Only shown when we know the target window, so plain
+            // idle/error states don't get a misleading footer.
+            if let detail = viewModel.targetWindowDetail,
+               viewModel.state != .hidden, viewModel.state != .error {
+                Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary.opacity(0.6))
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+            }
         }
         .frame(width: 300)
         .glassBackground()
@@ -236,6 +274,7 @@ struct AudioTranscriptionOverlayView: View {
 
 class AudioTranscriptionOverlayWindow {
     private var panel: NSPanel?
+    private var panelResizeObserver: NSObjectProtocol?
     let viewModel = AudioTranscriptionOverlayViewModel()
 
     init() {
@@ -275,15 +314,13 @@ class AudioTranscriptionOverlayWindow {
         let panel = createGlassPanel(width: 300, height: 100)
         panel.contentView = hostingView
         self.panel = panel
-        repositionPanel()
+        panel.positionTopCentered()
+        panelResizeObserver = observePanelResize(panel) { [weak self] in
+            self?.panel?.positionTopCentered()
+        }
     }
 
     private func repositionPanel() {
-        guard let panel = panel, let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        let panelHeight = panel.frame.height
-        let x = (screenFrame.width - 300) / 2 + screenFrame.minX
-        let y = screenFrame.maxY - panelHeight - 40
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        panel?.positionTopCentered()
     }
 }

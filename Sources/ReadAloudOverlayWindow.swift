@@ -28,12 +28,17 @@ class ReadAloudOverlayViewModel: ObservableObject {
     @Published var pendingQuestion: String = ""
     @Published var translationStatus: String = "Detecting language..."
     @Published var isPaused: Bool = false
+    /// Mirrors `ReadAloudManager.isMuted`. When true, the speaker icon in
+    /// the header shows the muted glyph and the underlying TTS player runs
+    /// at volume 0 — synthesis and transcript advancement still happen.
+    @Published var isMuted: Bool = UserDefaults.standard.bool(forKey: "readAloud.muted")
     @Published var webSearchEnabled: Bool = UserDefaults.standard.bool(forKey: "readAloud.webSearchEnabled")
     @Published var targetAppIcon: NSImage?
     @Published var targetAppName: String?
 
     var onStop: (() -> Void)?
     var onPlayPause: (() -> Void)?
+    var onMuteToggled: ((Bool) -> Void)?
     var onWebSearchToggled: ((Bool) -> Void)?
     var onExportAudio: (() -> Void)?
     var onExportMarkdown: (() -> Void)?
@@ -128,6 +133,21 @@ struct ReadAloudOverlayView: View {
                     }
                     .buttonStyle(.plain)
                     .help(playPauseHelp)
+
+                    // Mute button — silences TTS while leaving sentence
+                    // pacing and transcript display unchanged.
+                    Button(action: {
+                        viewModel.isMuted.toggle()
+                        viewModel.onMuteToggled?(viewModel.isMuted)
+                    }) {
+                        Image(systemName: viewModel.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .foregroundColor(viewModel.isMuted ? .orange : .secondary)
+                            .font(.system(size: 13))
+                            .frame(width: 28, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.isMuted ? "Unmute spoken audio" : "Mute spoken audio (transcript continues)")
                 }
 
                 // Export buttons — visible once reading has started
@@ -551,20 +571,30 @@ struct ReadAloudOverlayView: View {
 
 class ReadAloudOverlayWindow {
     private var panel: NSPanel?
+    private var panelResizeObserver: NSObjectProtocol?
     let viewModel = ReadAloudOverlayViewModel()
     var onStop: (() -> Void)?
     var onPlayPause: (() -> Void)?
+    var onMuteToggled: ((Bool) -> Void)?
     var onWebSearchToggled: ((Bool) -> Void)?
     var onExportAudio: (() -> Void)?
     var onExportMarkdown: (() -> Void)?
     private var autoDismissTimer: Timer?
+    private var escapeGlobalMonitor: Any?
+    private var escapeLocalMonitor: Any?
 
     init() {
         viewModel.onStop = { [weak self] in
             self?.onStop?()
+            // Always hide the panel ourselves so the X button can't be orphaned
+            // if the external onStop handler's references are stale.
+            self?.dismissNow()
         }
         viewModel.onPlayPause = { [weak self] in
             self?.onPlayPause?()
+        }
+        viewModel.onMuteToggled = { [weak self] muted in
+            self?.onMuteToggled?(muted)
         }
         viewModel.onWebSearchToggled = { [weak self] enabled in
             self?.onWebSearchToggled?(enabled)
@@ -584,6 +614,37 @@ class ReadAloudOverlayWindow {
             ensurePanel()
             if wasHidden { repositionPanel() }
             panel?.orderFront(nil)
+            installEscapeMonitor()
+        }
+    }
+
+    private func installEscapeMonitor() {
+        if escapeLocalMonitor != nil || escapeGlobalMonitor != nil { return }
+        let fire: () -> Void = { [weak self] in
+            NSLog("ReadAloudOverlay: Escape monitor fired — dismissing")
+            DispatchQueue.main.async { self?.viewModel.dismiss() }
+        }
+        escapeGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { fire() }
+        }
+        escapeLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                fire()
+                return nil
+            }
+            return event
+        }
+        NSLog("ReadAloudOverlay: Escape monitors installed (global: \(escapeGlobalMonitor != nil), local: \(escapeLocalMonitor != nil))")
+    }
+
+    private func removeEscapeMonitor() {
+        if let m = escapeGlobalMonitor {
+            NSEvent.removeMonitor(m)
+            escapeGlobalMonitor = nil
+        }
+        if let m = escapeLocalMonitor {
+            NSEvent.removeMonitor(m)
+            escapeLocalMonitor = nil
         }
     }
 
@@ -685,8 +746,15 @@ class ReadAloudOverlayWindow {
     func dismiss() {
         DispatchQueue.main.async { [self] in
             autoDismissTimer?.invalidate()
+            removeEscapeMonitor()
             panel?.orderOut(nil)
         }
+    }
+
+    func dismissNow() {
+        autoDismissTimer?.invalidate()
+        removeEscapeMonitor()
+        panel?.orderOut(nil)
     }
 
     private func ensurePanel() {
@@ -697,15 +765,13 @@ class ReadAloudOverlayWindow {
         panel.contentView = hostingView
 
         self.panel = panel
-        repositionPanel()
+        panel.positionTopCentered()
+        panelResizeObserver = observePanelResize(panel) { [weak self] in
+            self?.panel?.positionTopCentered()
+        }
     }
 
     private func repositionPanel() {
-        guard let panel = panel, let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        let panelHeight = panel.frame.height
-        let x = (screenFrame.width - 380) / 2 + screenFrame.minX
-        let y = screenFrame.maxY - panelHeight - 40
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+        panel?.positionTopCentered()
     }
 }

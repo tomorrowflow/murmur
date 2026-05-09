@@ -3,6 +3,12 @@ import Network
 
 // MARK: - HTTP Router
 
+/// Handlers receive the raw body and the source IP of the caller. The IP is
+/// "127.0.0.1" / "::1" for localhost requests, or a dotted/hex IP for LAN
+/// callers (when the server is bound to 0.0.0.0). Routes don't usually need
+/// to look at the IP directly — the auth gate in MurmurHTTPServer rejects
+/// unapproved remote hosts before routing — but exempt routes (like health)
+/// can use it.
 typealias HTTPHandler = (_ body: Data?) async -> (statusCode: Int, responseBody: Data)
 
 class MurmurHTTPRouter {
@@ -33,12 +39,24 @@ class MurmurHTTPRouter {
 // MARK: - HTTP Server
 
 class MurmurHTTPServer {
+    /// Binding selection — drives whether we accept LAN requests at all.
+    enum BindingMode {
+        case localhostOnly
+        case allInterfaces
+    }
+
     private var listener: NWListener?
     private let router: MurmurHTTPRouter
     private let port: UInt16
     private let queue = DispatchQueue(label: "com.murmur.httpserver")
+    private var currentBinding: BindingMode = .localhostOnly
+
+    /// Paths that bypass the auth gate even for LAN requests. /health is
+    /// useful for external uptime checks and leaks nothing.
+    private let authExemptPaths: Set<String> = ["/api/v1/health"]
 
     var isRunning: Bool { listener != nil }
+    var activeBinding: BindingMode { currentBinding }
 
     init(port: UInt16 = 7878) {
         self.port = port
@@ -57,37 +75,82 @@ class MurmurHTTPServer {
 
     // MARK: - Lifecycle
 
-    func start() throws {
+    func start(binding: BindingMode) throws {
+        stop()
+
         let params = NWParameters.tcp
-        params.acceptLocalOnly = true
+        // Allow rebinding immediately after a previous listener on the same
+        // port was cancelled. Without SO_REUSEADDR, toggling LAN exposure
+        // would intermittently fail with EADDRINUSE because cancel() is
+        // async and the port lingers briefly.
+        params.allowLocalEndpointReuse = true
 
         let nwPort = NWEndpoint.Port(rawValue: port)!
-        listener = try NWListener(using: params, on: nwPort)
+        let newListener: NWListener
+        switch binding {
+        case .localhostOnly:
+            // Explicitly bind to 127.0.0.1. `acceptLocalOnly` on NWParameters
+            // is cosmetic — observed in practice to still accept LAN traffic
+            // when the listener binds to ::.port. Setting requiredLocalEndpoint
+            // to the loopback IPv4 address forces a bind on 127.0.0.1 only,
+            // which is enforced at the kernel level.
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: .ipv4(.loopback),
+                port: nwPort
+            )
+            newListener = try NWListener(using: params)
+        case .allInterfaces:
+            newListener = try NWListener(using: params, on: nwPort)
+        }
+        listener = newListener
 
-        listener?.stateUpdateHandler = { state in
+        newListener.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
             switch state {
             case .ready:
-                print("[HTTP] Server listening on 127.0.0.1:\(self.port)")
+                let label = binding == .localhostOnly ? "127.0.0.1" : "0.0.0.0"
+                NSLog("[HTTP] Server listening on \(label):\(self.port)")
             case .failed(let error):
-                print("[HTTP] Server failed: \(error)")
-                self.listener?.cancel()
-                self.listener = nil
+                NSLog("[HTTP] Server failed: \(error)")
+                newListener.cancel()
+                if self.listener === newListener { self.listener = nil }
+            case .waiting(let error):
+                NSLog("[HTTP] Server waiting: \(error)")
             default:
                 break
             }
         }
 
-        listener?.newConnectionHandler = { [weak self] connection in
+        newListener.newConnectionHandler = { [weak self] connection in
             self?.handleConnection(connection)
         }
 
-        listener?.start(queue: queue)
+        newListener.start(queue: queue)
+        currentBinding = binding
+        NSLog("[HTTP] Listener start invoked (binding=\(binding == .localhostOnly ? "localhostOnly" : "allInterfaces"))")
     }
 
     func stop() {
         listener?.cancel()
         listener = nil
-        print("[HTTP] Server stopped")
+        NSLog("[HTTP] Server stopped")
+    }
+
+    /// Restart the listener on the new binding. No-op if the binding matches
+    /// and we're already running. Cancels first, waits briefly for the port
+    /// to release, then re-binds — NWListener.cancel() is async and racing
+    /// a new bind produces EADDRINUSE without that gap.
+    func restart(binding: BindingMode) {
+        if binding == currentBinding && isRunning { return }
+        stop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self else { return }
+            do {
+                try self.start(binding: binding)
+            } catch {
+                NSLog("[HTTP] Failed to restart on \(binding == .localhostOnly ? "localhost" : "LAN"): \(error)")
+            }
+        }
     }
 
     // MARK: - Connection Handling
@@ -106,6 +169,31 @@ class MurmurHTTPServer {
                 return
             }
 
+            let sourceIp = Self.extractSourceIP(connection: connection)
+
+            // Record every non-localhost, non-approved IP in the pending
+            // list — regardless of path. Exempt paths (health) still respond
+            // 200, but the user gets visibility that "someone is calling us"
+            // so they can approve the host. Without this, health requests
+            // would silently succeed and never surface the caller.
+            if let ip = sourceIp,
+               !ClaudeHostRegistry.isLocalhost(ip: ip),
+               !ClaudeHostRegistry.shared.isApproved(ip: ip) {
+                ClaudeHostRegistry.shared.recordPending(ip: ip)
+            }
+
+            // Auth gate: localhost and exempt paths pass; approved remote IPs
+            // pass; anything else returns 403 pending_approval.
+            if !self.isAuthorized(sourceIp: sourceIp, path: request.path) {
+                let body = self.jsonBytes([
+                    "status": "pending_approval",
+                    "message": "Open Murmur → Settings → Claude → Approved Hosts to approve this host.",
+                    "ip": sourceIp ?? "unknown"
+                ])
+                self.sendResponse(connection: connection, statusCode: 403, body: body)
+                return
+            }
+
             Task {
                 let (statusCode, responseBody) = await self.router.route(
                     method: request.method,
@@ -114,6 +202,33 @@ class MurmurHTTPServer {
                 )
                 self.sendResponse(connection: connection, statusCode: statusCode, body: responseBody)
             }
+        }
+    }
+
+    private func isAuthorized(sourceIp: String?, path: String) -> Bool {
+        if authExemptPaths.contains(path) { return true }
+        guard let ip = sourceIp else { return false }
+        if ClaudeHostRegistry.isLocalhost(ip: ip) { return true }
+        return ClaudeHostRegistry.shared.isApproved(ip: ip)
+    }
+
+    private static func extractSourceIP(connection: NWConnection) -> String? {
+        guard case .hostPort(let host, _) = connection.endpoint else { return nil }
+        switch host {
+        case .ipv4(let addr):
+            return "\(addr)"
+        case .ipv6(let addr):
+            // IPv4-mapped IPv6 "::ffff:192.168.1.2" → flatten to the IPv4
+            // form so approvals don't double-count the same host by family.
+            let s = "\(addr)"
+            if s.hasPrefix("::ffff:"), let v4 = s.components(separatedBy: ":").last {
+                return v4
+            }
+            return s
+        case .name(let name, _):
+            return name
+        @unknown default:
+            return nil
         }
     }
 
@@ -173,6 +288,7 @@ class MurmurHTTPServer {
         switch statusCode {
         case 200: statusText = "OK"
         case 400: statusText = "Bad Request"
+        case 403: statusText = "Forbidden"
         case 404: statusText = "Not Found"
         case 409: statusText = "Conflict"
         case 500: statusText = "Internal Server Error"

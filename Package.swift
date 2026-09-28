@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "Murmur",
     platforms: [
-        .macOS(.v14)
+        .macOS("14.4")
     ],
     products: [
         .executable(
@@ -34,14 +34,11 @@ let package = Package(
             name: "TestLiveTranscription",
             targets: ["TestLiveTranscription"]),
         .executable(
-            name: "TestAudioCollector",
-            targets: ["TestAudioCollector"]),
-        .executable(
-            name: "TestStreamingTTS",
-            targets: ["TestStreamingTTS"]),
-        .executable(
             name: "TestSentenceSplitter",
             targets: ["TestSentenceSplitter"]),
+        .executable(
+            name: "TestLLMClient",
+            targets: ["TestLLMClient"]),
         .executable(
             name: "TestMediaRemote",
             targets: ["TestMediaRemote"]),
@@ -54,6 +51,15 @@ let package = Package(
         .executable(
             name: "TranscribeVideo",
             targets: ["TranscribeVideo"]),
+        .executable(
+            name: "TestProcessTap",
+            targets: ["TestProcessTap"]),
+        .executable(
+            name: "TestFileTranscribe",
+            targets: ["TestFileTranscribe"]),
+        .executable(
+            name: "TestEngineGate",
+            targets: ["TestEngineGate"]),
         .library(
             name: "SharedModels",
             targets: ["SharedModels"])
@@ -65,14 +71,28 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "ObjCExceptionCatcher",
+            path: "ObjCSupport"),
+        .target(
             name: "SharedModels",
-            dependencies: ["WhisperKit", "FluidAudio"],
+            dependencies: ["WhisperKit", "FluidAudio", "ObjCExceptionCatcher"],
             path: "SharedSources"),
         .executableTarget(
             name: "Murmur",
             dependencies: ["KeyboardShortcuts", "WhisperKit", "SharedModels", "FluidAudio"],
             path: "Sources",
-            exclude: ["Assets.xcassets", "AppIcon.icns"]),
+            exclude: ["Assets.xcassets", "AppIcon.icns"],
+            linkerSettings: [
+                // Embed Info.plist into the bare `swift run` binary. Without it,
+                // TCC has no usage descriptions to show, so the system-audio
+                // permission prompt never appears and process taps record silence.
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "Info.plist"
+                ])
+            ]),
         .executableTarget(
             name: "TestDownload",
             dependencies: ["WhisperKit", "SharedModels"],
@@ -102,17 +122,13 @@ let package = Package(
             dependencies: ["WhisperKit", "SharedModels"],
             path: "tests/test-live-transcription"),
         .executableTarget(
-            name: "TestAudioCollector",
-            dependencies: ["SharedModels"],
-            path: "tests/test-audio-collector"),
-        .executableTarget(
-            name: "TestStreamingTTS",
-            dependencies: ["SharedModels"],
-            path: "tests/test-streaming-tts"),
-        .executableTarget(
             name: "TestSentenceSplitter",
             dependencies: ["SharedModels"],
             path: "tests/test-sentence-splitter"),
+        .executableTarget(
+            name: "TestLLMClient",
+            dependencies: ["SharedModels"],
+            path: "tests/test-llm-client"),
         .executableTarget(
             name: "TestMediaRemote",
             dependencies: [],
@@ -128,6 +144,22 @@ let package = Package(
         .executableTarget(
             name: "TranscribeVideo",
             dependencies: [],
-            path: "tools/transcribe-video")
+            path: "tools/transcribe-video"),
+        .executableTarget(
+            name: "TestProcessTap",
+            dependencies: [],
+            path: "tests/test-process-tap"),
+        .executableTarget(
+            name: "TestFileTranscribe",
+            dependencies: ["SharedModels"],
+            path: "tests/test-file-transcribe"),
+        .executableTarget(
+            name: "TestEngineGate",
+            dependencies: ["SharedModels"],
+            path: "tests/test-engine-gate"),
+        .testTarget(
+            name: "SharedModelsTests",
+            dependencies: ["SharedModels"],
+            path: "tests/SharedModelsTests")
     ]
 )

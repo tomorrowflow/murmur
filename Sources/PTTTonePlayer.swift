@@ -7,7 +7,15 @@ class PTTTonePlayer {
 
     private let sampleRate: Double = 44100
     private let volume: Float = 0.35
-    private var player: AVAudioPlayer?
+    /// Live players. A single slot meant `playStopTone()` deallocated a start
+    /// tone that was still sounding; finished players are swept on each play.
+    private var players: [AVAudioPlayer] = []
+
+    /// Rendered WAV blobs, keyed by tone + lead-in. Each tone used to be
+    /// re-synthesised and WAV-encoded on the main thread on the key-down path,
+    /// appending ~44 100 one-byte `Data` chunks per beep with the Bluetooth
+    /// lead-in.
+    private var toneCache: [String: Data] = [:]
 
     private init() {}
 
@@ -26,6 +34,7 @@ class PTTTonePlayer {
     private let startToneNoteDuration: Double = 0.07
     private let stopToneNoteDuration: Double = 0.09
     private let interruptToneNoteDuration: Double = 0.06
+    private let followUpToneNoteDuration: Double = 0.05
 
     /// Play a short rising two-tone beep (recording started).
     func playStartTone() {
@@ -45,6 +54,24 @@ class PTTTonePlayer {
         playTone(frequencies: [660, 880, 660], noteDuration: interruptToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
     }
 
+    /// Play a distinct three-note ascending chirp used when the OpenClaw mic
+    /// auto-opens for a follow-up question. Pitched higher than the manual
+    /// start tone so the user can tell at a glance whether they triggered the
+    /// mic or the system did.
+    func playOpenClawFollowUpTone() {
+        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
+        playTone(frequencies: [988, 1318, 1568], noteDuration: followUpToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
+    }
+
+    /// Delay callers should wait after `playOpenClawFollowUpTone()` before
+    /// opening the mic, mirroring `startToneDelayBeforeRecording()`.
+    func openClawFollowUpToneDelayBeforeRecording() -> TimeInterval {
+        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
+        let leadIn = bluetooth ? bluetoothLeadInSecs : 0
+        let toneDuration = 3 * followUpToneNoteDuration
+        return leadIn + toneDuration + postToneBufferSecs
+    }
+
     /// How long callers should wait after `playStartTone()` before opening the
     /// microphone. On Bluetooth this covers the lead-in silence + note
     /// duration + a small buffer so the tone is not cut when the output device
@@ -57,6 +84,26 @@ class PTTTonePlayer {
     }
 
     private func playTone(frequencies: [Double], noteDuration: Double, prependSilence: Double = 0) {
+        let key = "\(frequencies.map { String($0) }.joined(separator: "-"))@\(noteDuration)+\(prependSilence)"
+        let data: Data
+        if let cached = toneCache[key] {
+            data = cached
+        } else {
+            data = renderTone(frequencies: frequencies, noteDuration: noteDuration, prependSilence: prependSilence)
+            toneCache[key] = data
+        }
+
+        players.removeAll { !$0.isPlaying }
+        do {
+            let player = try AVAudioPlayer(data: data)
+            players.append(player)
+            player.play()
+        } catch {
+            print("PTTTonePlayer: failed to play tone: \(error)")
+        }
+    }
+
+    private func renderTone(frequencies: [Double], noteDuration: Double, prependSilence: Double) -> Data {
         let silenceSamples = Int(sampleRate * prependSilence)
         let totalSamples = silenceSamples + Int(sampleRate * noteDuration) * frequencies.count
         var samples = [Float]()
@@ -84,13 +131,7 @@ class PTTTonePlayer {
             }
         }
 
-        let data = wavData(samples: samples, sampleRate: Int(sampleRate))
-        do {
-            player = try AVAudioPlayer(data: data)
-            player?.play()
-        } catch {
-            print("PTTTonePlayer: failed to play tone: \(error)")
-        }
+        return wavData(samples: samples, sampleRate: Int(sampleRate))
     }
 
     private func wavData(samples: [Float], sampleRate: Int) -> Data {
@@ -101,6 +142,7 @@ class PTTTonePlayer {
         let dataSize = samples.count * blockAlign
 
         var data = Data()
+        data.reserveCapacity(44 + dataSize)
         // RIFF header
         data.append(contentsOf: "RIFF".utf8)
         appendUInt32(&data, UInt32(36 + dataSize))

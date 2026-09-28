@@ -21,13 +21,12 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     weak var delegate: OpenClawRecordingManagerDelegate?
 
     private let openClawManager: OpenClawManager
-    private let streamingPlayer: GeminiStreamingPlayer?
-    private let audioCollector: GeminiAudioCollector?
 
     // Audio properties
-    private var audioEngine: AVAudioEngine!
-    private var inputNode: AVAudioInputNode!
-    private var audioBuffer: [Float] = []
+    /// Owns the AVAudioEngine, its input tap, the sample buffer and Bluetooth recovery.
+    private let recorder = AudioEngineRecorder(
+        configuration: .init(label: "openclaw", targetSampleRate: 16000)
+    )
     private let sampleRate: Double = 16000
     private var maxBufferSamples: Int {
         let seconds = UserDefaults.standard.integer(forKey: "ptt.maxRecordingSeconds")
@@ -37,24 +36,21 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     }
 
     // State
-    var isRecording = false
+    var isRecording: Bool { recorder.isRecording }
     var isProcessing = false
-    private var isStartingRecording = false
     private var escapeGlobalMonitor: Any?
     private var escapeLocalMonitor: Any?
 
     /// Called once when the first audio buffer arrives after starting recording.
     /// Used to detect when Bluetooth mic profile switch is complete.
-    var onMicReady: (() -> Void)?
-    private var micReadyFired = false
-
-    // AirPods/HFP recovery — see AudioTranscriptionManager for rationale.
-    private var configChangeObserver: NSObjectProtocol?
-    private var configChangeRetries = 0
-    private let maxConfigChangeRetries = 3
+    var onMicReady: (() -> Void)? {
+        get { recorder.onMicReady }
+        set { recorder.onMicReady = newValue }
+    }
 
     // Response tracking
     private var currentRunId: String?
+    private var responseWatchdog: DispatchWorkItem?
     private var accumulatedResponse = ""
     private var lastTranscription = ""
     private var currentTTSTask: Task<Void, Never>?
@@ -63,66 +59,63 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     private var ttsQueuedCount = 0  // number of complete sentences already queued
     private var ttsSentenceQueue: [String] = []
     private var ttsQueueTask: Task<Void, Never>?
+    /// Incremented on every consumer start so a cancelled task's epilogue
+    /// can't nil out the handle of a newer consumer that replaced it.
+    private var ttsQueueGeneration = 0
     private var ttsFinishSignaled = false
     private var ttsSpeaking = false
+    /// The AVAudioPlayer currently rendering a Kokoro WAV chunk, kept so
+    /// `cancelStreamingTTS()` can stop it mid-buffer instead of waiting for
+    /// the 100ms cancellation poll inside `playWavData` to elapse.
+    private var activeWavPlayer: AVAudioPlayer?
 
-    init(openClawManager: OpenClawManager, streamingPlayer: GeminiStreamingPlayer?, audioCollector: GeminiAudioCollector?) {
+    /// True while a Kokoro TTS sentence is actively
+    /// playing audio. Lets the rest of the app distinguish "answer streaming
+    /// in" (no audio yet) from "speaker is talking, interruptible".
+    var isTTSPlaying: Bool { ttsSpeaking }
+
+    /// True while the TTS pipeline is alive — actively rendering a sentence
+    /// OR between sentences with more queued. Use this for "is OpenClaw
+    /// currently delivering an answer?" decisions like interrupt eligibility,
+    /// since a double-tap during a brief inter-sentence gap should still
+    /// interrupt cleanly.
+    var isAnswering: Bool { ttsQueueTask != nil }
+
+    init(openClawManager: OpenClawManager) {
         self.openClawManager = openClawManager
-        self.streamingPlayer = streamingPlayer
-        self.audioCollector = audioCollector
         openClawManager.delegate = self
-        setupAudioEngine()
-    }
 
-    // MARK: - Audio Setup
-
-    private func setupAudioEngine() {
-        audioEngine = AVAudioEngine()
-        inputNode = audioEngine.inputNode
-        configureInputDevice()
-    }
-
-
-    private func configureInputDevice() {
-        let deviceManager = AudioDeviceManager.shared
-
-        if !deviceManager.useSystemDefaultInput,
-           let selectedUID = deviceManager.selectedInputDeviceUID,
-           let deviceID = deviceManager.getAudioDeviceID(for: selectedUID) {
-
-            var propertyAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioHardwarePropertyDefaultInputDevice,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-
-            var deviceIDValue = deviceID
-            let status = AudioObjectSetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &propertyAddress,
-                0,
-                nil,
-                UInt32(MemoryLayout<AudioDeviceID>.size),
-                &deviceIDValue
-            )
-
-            if status == noErr {
-                let deviceName = deviceManager.availableInputDevices.first { $0.uid == selectedUID }?.name ?? selectedUID
-                print("OpenClaw: set input to: \(deviceName)")
-            }
+        recorder.onLevel = { [weak self] db in
+            self?.delegate?.openClawAudioLevelDidUpdate(db: db)
         }
+        recorder.onBufferLimit = { [weak self] in
+            print("OpenClaw: buffer limit reached. Auto-stopping.")
+            self?.stopRecording()
+        }
+        recorder.onStartFailure = { [weak self] message in
+            self?.abandonSession(reason: message)
+        }
+        recorder.onEngineLost = { [weak self] message in
+            self?.abandonSession(reason: message)
+        }
+    }
+
+    /// The engine died or never came up. Undo what `startRecording` set up and tell the UI.
+    private func abandonSession(reason: String) {
+        removeEscapeMonitor()
+        delegate?.openClawDidFail(error: reason)
     }
 
     // MARK: - Recording Control
 
     /// Discard any audio captured so far (used after Bluetooth mic warmup).
     func clearAudioBuffer() {
-        audioBuffer.removeAll()
+        recorder.clearBuffer()
     }
 
     func toggleRecording() {
-        if isStartingRecording { return }
-
+        // A stop is always honoured, even mid-start: the recorder serializes its engine work,
+        // so the teardown runs once the in-flight start finishes.
         if isRecording {
             stopRecording()
         } else {
@@ -132,39 +125,26 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
     func cancelRecording() {
         if isRecording {
-            isRecording = false
-            removeConfigChangeObserver()
-            inputNode.removeTap(onBus: 0)
-            audioEngine.stop()
-            audioEngine.reset()
-            audioBuffer.removeAll()
+            recorder.cancel()
             removeEscapeMonitor()
             cancelStreamingTTS()
             print("OpenClaw: recording cancelled")
             delegate?.openClawRecordingWasCancelled()
-        } else if isProcessing, let runId = currentRunId {
+        } else if isProcessing {
             // Cancel in-flight request
-            openClawManager.abortChat(runId: runId)
+            if let runId = currentRunId {
+                openClawManager.abortChat(runId: runId)
+            }
             cancelStreamingTTS()
-            isProcessing = false
-            currentRunId = nil
+            endProcessing()
             accumulatedResponse = ""
             delegate?.openClawRecordingWasCancelled()
         }
     }
 
     private func startRecording() {
-        isStartingRecording = true
-        audioBuffer.removeAll()
-        micReadyFired = false
         accumulatedResponse = ""
         currentRunId = nil
-        configChangeRetries = 0
-
-        // Fresh audio engine
-        audioEngine = AVAudioEngine()
-        inputNode = audioEngine.inputNode
-        configureInputDevice()
 
         // Escape key monitors (global for other apps, local for our app)
         let escapeHandler: (NSEvent) -> Void = { [weak self] event in
@@ -186,149 +166,31 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return event
         }
 
-        installInputTap()
-        registerConfigChangeObserver()
-
-        do {
-            audioEngine.prepare()
-            try audioEngine.start()
-            isRecording = true
-            isStartingRecording = false
-            print("OpenClaw: recording started")
-        } catch {
-            print("OpenClaw: failed to start audio engine: \(error)")
-            isStartingRecording = false
-            removeConfigChangeObserver()
-        }
+        recorder.start(maxBufferSamples: maxBufferSamples)
+        print("OpenClaw: recording started")
     }
 
-    private func installInputTap() {
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
-            guard let self = self else { return }
-
-            let channelData = buffer.floatChannelData?[0]
-            let frameLength = Int(buffer.frameLength)
-            let inputSampleRate = buffer.format.sampleRate
-
-            if let channelData = channelData {
-                // Fire mic-ready callback on first buffer (Bluetooth profile switch complete)
-                if !self.micReadyFired {
-                    self.micReadyFired = true
-                    if let callback = self.onMicReady {
-                        DispatchQueue.main.async {
-                            callback()
-                        }
-                        self.onMicReady = nil
-                    }
-                }
-
-                let samples = Array(UnsafeBufferPointer(start: channelData, count: frameLength))
-
-                if inputSampleRate != self.sampleRate {
-                    let ratio = Int(inputSampleRate / self.sampleRate)
-                    let resampledSamples = stride(from: 0, to: samples.count, by: ratio).map { samples[$0] }
-                    self.audioBuffer.append(contentsOf: resampledSamples)
-                } else {
-                    self.audioBuffer.append(contentsOf: samples)
-                }
-
-                if self.audioBuffer.count > self.maxBufferSamples {
-                    let seconds = UserDefaults.standard.integer(forKey: "ptt.maxRecordingSeconds")
-                    let label = seconds > 0 ? "\(seconds / 60) min" : "limit"
-                    print("OpenClaw: buffer limit reached (\(label)). Auto-stopping.")
-                    DispatchQueue.main.async {
-                        self.isRecording = false
-                        self.stopRecording()
-                    }
-                    return
-                }
-
-                let rms = sqrt(channelData.withMemoryRebound(to: Float.self, capacity: frameLength) { ptr in
-                    var sum: Float = 0
-                    for i in 0..<frameLength {
-                        sum += ptr[i] * ptr[i]
-                    }
-                    return sum / Float(frameLength)
-                })
-
-                let db = 20 * log10(max(rms, 0.00001))
-
-                DispatchQueue.main.async {
-                    self.delegate?.openClawAudioLevelDidUpdate(db: db)
-                }
-            }
-        }
-    }
-
-    private func registerConfigChangeObserver() {
-        removeConfigChangeObserver()
-        configChangeObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: audioEngine,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleConfigurationChange()
-        }
-    }
-
-    private func removeConfigChangeObserver() {
-        if let observer = configChangeObserver {
-            NotificationCenter.default.removeObserver(observer)
-            configChangeObserver = nil
-        }
-    }
-
-    private func handleConfigurationChange() {
-        guard isRecording else { return }
-        guard configChangeRetries < maxConfigChangeRetries else {
-            print("OpenClaw: ⚠️ engine restart budget exhausted after Bluetooth codec switch")
-            removeConfigChangeObserver()
-            inputNode.removeTap(onBus: 0)
-            audioEngine.stop()
-            audioEngine.reset()
-            isRecording = false
-            audioBuffer.removeAll()
-            removeEscapeMonitor()
-            delegate?.openClawDidFail(error: "Mic failed to start (Bluetooth audio device unstable). Try again or pick a different input device.")
-            return
-        }
-        configChangeRetries += 1
-        print("OpenClaw: 🔁 engine config changed. Restart attempt \(configChangeRetries)/\(maxConfigChangeRetries)")
-
-        inputNode.removeTap(onBus: 0)
-        inputNode = audioEngine.inputNode
-        installInputTap()
-
-        do {
-            audioEngine.prepare()
-            try audioEngine.start()
-        } catch {
-            print("OpenClaw: ⚠️ failed to restart engine after config change: \(error)")
-            removeConfigChangeObserver()
-            isRecording = false
-            removeEscapeMonitor()
-            delegate?.openClawDidFail(error: "Failed to restart audio engine: \(error.localizedDescription)")
-        }
-    }
 
     private func stopRecording() {
-        isRecording = false
-        removeConfigChangeObserver()
-        inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
-        audioEngine.reset()
-        removeEscapeMonitor()
+        // The Escape monitors stay installed until the run ends (see
+        // `endProcessing`) so the user can also abort the request phase.
+        recorder.stop { [weak self] samples in
+            self?.handleCapturedAudio(samples)
+        }
+    }
 
-        print("OpenClaw: recording stopped (\(audioBuffer.count) samples)")
+    /// Validate what the mic captured and, if it is worth sending, transcribe it.
+    private func handleCapturedAudio(_ samples: [Float]) {
+        print("OpenClaw: recording stopped (\(samples.count) samples)")
 
         // Validate audio
-        guard !audioBuffer.isEmpty else {
+        guard !samples.isEmpty else {
+            endProcessing()
             delegate?.openClawRecordingWasCancelled()
             return
         }
 
-        let durationSeconds = Double(audioBuffer.count) / sampleRate
+        let durationSeconds = Double(samples.count) / sampleRate
         // Sub-0.6s clips reliably hallucinate to nonsense after zero-padding,
         // and shipping that to Claude triggers spurious chat sessions.
         if durationSeconds < 0.60 {
@@ -337,10 +199,11 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return
         }
 
-        let rms = sqrt(audioBuffer.reduce(0) { $0 + $1 * $1 } / Float(audioBuffer.count))
+        let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count))
         let db = 20 * log10(max(rms, 0.00001))
         if db < -55.0 {
             print("OpenClaw: audio too quiet (dB: \(db))")
+            endProcessing()
             delegate?.openClawRecordingWasCancelled()
             return
         }
@@ -350,16 +213,16 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         delegate?.openClawDidStartProcessing()
 
         Task {
-            await transcribeAndSend()
+            await transcribeAndSend(samples: samples)
         }
     }
 
     @MainActor
-    private func transcribeAndSend() async {
+    private func transcribeAndSend(samples: [Float]) async {
         // Pad short audio
-        var paddedBuffer = audioBuffer
+        var paddedBuffer = samples
         let minSamplesForPadding = Int(1.5 * sampleRate)
-        if audioBuffer.count < minSamplesForPadding {
+        if samples.count < minSamplesForPadding {
             paddedBuffer.append(contentsOf: [Float](repeating: 0.0, count: Int(sampleRate)))
         }
 
@@ -373,16 +236,21 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             transcription = await transcribeWithParakeet(paddedBuffer)
         }
 
-        guard let text = transcription, !text.isEmpty else {
-            isProcessing = false
+        guard let text = transcription else {
+            // The transcriber already reported a specific error via the delegate.
+            endProcessing()
+            return
+        }
+        guard !text.isEmpty else {
+            endProcessing()
             delegate?.openClawDidFail(error: "Transcription produced no text")
             return
         }
 
-        let durationSeconds = Double(audioBuffer.count) / sampleRate
+        let durationSeconds = Double(samples.count) / sampleRate
         if STTHallucinationFilter.isLikelyHallucination(text, audioDurationSeconds: durationSeconds) {
             print("OpenClaw: dropping likely hallucination on short audio (\(String(format: "%.2f", durationSeconds))s): \"\(text)\"")
-            isProcessing = false
+            endProcessing()
             delegate?.openClawRecordingWasCancelled()
             return
         }
@@ -390,13 +258,12 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         lastTranscription = text
         print("OpenClaw: transcription: \"\(text)\"")
 
-        // Ensure WebSocket is connected
+        // Ensure WebSocket is connected — waits for the actual handshake
+        // instead of a fixed sleep, so slow networks don't drop the question.
         if !openClawManager.isAuthenticated {
-            openClawManager.connect()
-            // Wait briefly for connection
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if !openClawManager.isAuthenticated {
-                isProcessing = false
+            let authenticated = await openClawManager.connectAndWaitForAuth(timeout: 10)
+            if !authenticated {
+                endProcessing()
                 delegate?.openClawDidFail(error: "Not connected to OpenClaw gateway")
                 return
             }
@@ -405,6 +272,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         // Send to OpenClaw
         let runId = openClawManager.sendChat(text: text)
         currentRunId = runId
+        armResponseWatchdog()
     }
 
     @MainActor
@@ -421,25 +289,28 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
 
         do {
-            let result = try await whisperKit.transcribe(
-                audioArray: samples,
-                decodeOptions: DecodingOptions(
-                    verbose: false,
-                    task: .transcribe,
-                    language: "en",
-                    temperature: 0.0,
-                    temperatureFallbackCount: 3,
-                    sampleLength: 224,
-                    topK: 5,
-                    usePrefillPrompt: true,
-                    usePrefillCache: true,
-                    skipSpecialTokens: true,
-                    withoutTimestamps: true,
-                    clipTimestamps: [],
-                    suppressBlank: true,
-                    supressTokens: nil
+            // Serialize shared-model access with background call transcription.
+            let result = try await TranscriptionEngineGate.shared.run {
+                try await whisperKit.transcribe(
+                    audioArray: samples,
+                    decodeOptions: DecodingOptions(
+                        verbose: false,
+                        task: .transcribe,
+                        language: "en",
+                        temperature: 0.0,
+                        temperatureFallbackCount: 3,
+                        sampleLength: 224,
+                        topK: 5,
+                        usePrefillPrompt: true,
+                        usePrefillCache: true,
+                        skipSpecialTokens: true,
+                        withoutTimestamps: true,
+                        clipTimestamps: [],
+                        suppressBlank: true,
+                        supressTokens: nil
+                    )
                 )
-            )
+            }
             var text = result.first?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !text.isEmpty {
                 text = TextReplacements.shared.processText(text)
@@ -447,6 +318,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return text
         } catch {
             print("OpenClaw: WhisperKit error: \(error)")
+            delegate?.openClawDidFail(error: "Transcription failed: \(error.localizedDescription)")
             return nil
         }
     }
@@ -465,7 +337,10 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
 
         do {
-            var text = try await transcriber.transcribe(audioSamples: samples)
+            // Serialize shared-model access with background call transcription.
+            var text = try await TranscriptionEngineGate.shared.run {
+                try await transcriber.transcribe(audioSamples: samples)
+            }
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 text = TextReplacements.shared.processText(text)
@@ -473,8 +348,48 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return text
         } catch {
             print("OpenClaw: Parakeet error: \(error)")
+            delegate?.openClawDidFail(error: "Transcription failed: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Ends the request phase from any terminal path: clears run state,
+    /// retires the response watchdog and removes the Escape monitors.
+    ///
+    /// These used to be removed in `stopRecording()`, which made the
+    /// `isProcessing` branch of the Escape handler unreachable — Escape could
+    /// cancel a recording but not the request it turned into.
+    private func endProcessing() {
+        isProcessing = false
+        currentRunId = nil
+        cancelResponseWatchdog()
+        removeEscapeMonitor()
+    }
+
+    /// Longest gap tolerated between the request (or the last streamed delta)
+    /// and the next message from the gateway.
+    private static let responseTimeout: TimeInterval = 120
+
+    /// Arm the no-response watchdog. Re-armed on every delta, so a long agent
+    /// run that keeps streaming is never cut off — only true silence trips it.
+    private func armResponseWatchdog() {
+        cancelResponseWatchdog()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isProcessing else { return }
+            let runId = self.currentRunId
+            NSLog("OpenClaw: no response within \(Int(Self.responseTimeout))s — abandoning run")
+            if let runId = runId { self.openClawManager.abortChat(runId: runId) }
+            self.cancelStreamingTTS()
+            self.endProcessing()
+            self.delegate?.openClawDidFail(error: "No response from the OpenClaw gateway (timed out)")
+        }
+        responseWatchdog = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.responseTimeout, execute: item)
+    }
+
+    private func cancelResponseWatchdog() {
+        responseWatchdog?.cancel()
+        responseWatchdog = nil
     }
 
     private func removeEscapeMonitor() {
@@ -499,6 +414,8 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         ttsFinishSignaled = false
         ttsSpeaking = false
         ttsQueueTask?.cancel()
+        ttsQueueGeneration += 1
+        let generation = ttsQueueGeneration
 
         // Start the queue consumer with look-ahead synthesis
         ttsQueueTask = Task { [weak self] in
@@ -557,9 +474,9 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
                 }
 
                 guard let audioData = currentAudio else {
-                    // Kokoro failed, fall back to Gemini
+                    // Kokoro failed to synthesize this sentence — skip it.
                     if !currentText.isEmpty {
-                        await self.speakWithGemini(currentText)
+                        print("OpenClaw: Kokoro synthesis failed, skipping sentence")
                     }
                     await MainActor.run { self.ttsSpeaking = false }
                     continue
@@ -592,10 +509,23 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
                 await MainActor.run { self.ttsSpeaking = false }
             }
 
-            // Consumer finished — signal TTS complete
+            // Consumer finished — signal TTS complete ONLY if it ended on
+            // its own (queue drained after the final delta). If the loop
+            // exited because we were cancelled (e.g. the user double-tapped
+            // to interrupt mid-speech), do not fire the delegate. Firing it
+            // on cancel previously caused armOpenClawAutoMicAfterTTS to
+            // schedule a follow-up mic that collided with the manual
+            // interrupt recording — the auto-mic work item would fire ~0.4s
+            // after the user's recording started and stop it prematurely,
+            // then a fresh recording would start in the same overlay when
+            // the user released the key.
+            let wasCancelled = Task.isCancelled
             await MainActor.run { [weak self] in
-                self?.ttsQueueTask = nil
-                self?.delegate?.openClawTTSDidFinish()
+                guard let self, self.ttsQueueGeneration == generation else { return }
+                self.ttsQueueTask = nil
+                if !wasCancelled {
+                    self.delegate?.openClawTTSDidFinish()
+                }
             }
         }
     }
@@ -645,7 +575,11 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
     }
 
-    private func cancelStreamingTTS() {
+    /// Stop any active TTS playback and drain the synthesis queue. Safe to
+    /// call from any thread; Kokoro buffer playback is stopped immediately and
+    /// the queue consumer task is cancelled. Must be called on the main thread
+    /// for thread-safety of the queue arrays.
+    func cancelStreamingTTS() {
         ttsQueueTask?.cancel()
         ttsQueueTask = nil
         currentTTSTask?.cancel()
@@ -654,6 +588,11 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         ttsQueuedCount = 0
         ttsFinishSignaled = false
         ttsSpeaking = false
+
+        if let player = activeWavPlayer {
+            player.stop()
+            activeWavPlayer = nil
+        }
     }
 
     /// Synthesize text to WAV data using Kokoro. Returns nil if Kokoro unavailable or fails.
@@ -676,23 +615,6 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
     }
 
-    /// Fall back to Gemini streaming TTS
-    private func speakWithGemini(_ text: String) async {
-        guard let streamingPlayer = self.streamingPlayer, let audioCollector = self.audioCollector else {
-            print("OpenClaw: TTS not available (no Gemini API key)")
-            return
-        }
-        do {
-            if #available(macOS 14.0, *) {
-                try await streamingPlayer.playText(text, audioCollector: audioCollector)
-            }
-        } catch is CancellationError {
-            print("OpenClaw: TTS cancelled")
-        } catch {
-            print("OpenClaw: TTS error: \(error.localizedDescription)")
-        }
-    }
-
     private func playWavData(_ data: Data) async throws {
         try Task.checkCancellation()
 
@@ -703,12 +625,22 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
         let player = try AVAudioPlayer(contentsOf: tempURL)
         player.prepareToPlay()
+        // Register so an external cancel (interrupt) can stop us mid-buffer.
+        await MainActor.run { self.activeWavPlayer = player }
         player.play()
 
-        // Wait for playback to finish
+        defer {
+            Task { @MainActor in
+                if self.activeWavPlayer === player { self.activeWavPlayer = nil }
+            }
+        }
+
         while player.isPlaying {
-            try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: 100_000_000) // 100ms
+            if Task.isCancelled {
+                player.stop()
+                throw CancellationError()
+            }
+            try await Task.sleep(nanoseconds: 50_000_000) // 50ms — tighter loop so cancel feels snappier
         }
     }
 
@@ -722,10 +654,21 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         if let error = error {
             print("OpenClaw: disconnected: \(error.localizedDescription)")
         }
+        // A drop mid-run never produces a final message, so without this the
+        // status bar stays on "thinking…" and the auto-mic stays suppressed
+        // for the rest of the session.
+        guard isProcessing else { return }
+        cancelStreamingTTS()
+        endProcessing()
+        delegate?.openClawDidFail(error: error.map {
+            "Lost connection to the OpenClaw gateway: \($0.localizedDescription)"
+        } ?? "Lost connection to the OpenClaw gateway")
     }
 
     func openClawDidReceiveDelta(runId: String, text: String, seq: Int) {
         guard runId == currentRunId else { return }
+        // Progress: push the no-response deadline out.
+        armResponseWatchdog()
         accumulatedResponse = text
         let filtered = OpenClawResponseFilter.filter(text)
         delegate?.openClawDidReceiveResponse(text: filtered)
@@ -740,6 +683,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     func openClawDidReceiveFinal(runId: String, text: String, seq: Int) {
         guard runId == currentRunId else { return }
         accumulatedResponse = text
+        cancelResponseWatchdog()
         isProcessing = false
 
         let filtered = OpenClawResponseFilter.filter(text)
@@ -755,12 +699,12 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         finishStreamingTTS(filtered)
 
         currentRunId = nil
+        removeEscapeMonitor()
     }
 
     func openClawDidReceiveError(runId: String, message: String) {
         guard runId == currentRunId else { return }
-        isProcessing = false
-        currentRunId = nil
+        endProcessing()
         cancelStreamingTTS()
         print("OpenClaw: error: \(message)")
         delegate?.openClawDidFail(error: message)
@@ -768,8 +712,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
     func openClawDidReceiveAborted(runId: String, partialText: String?) {
         guard runId == currentRunId else { return }
-        isProcessing = false
-        currentRunId = nil
+        endProcessing()
         cancelStreamingTTS()
         print("OpenClaw: aborted")
         delegate?.openClawRecordingWasCancelled()

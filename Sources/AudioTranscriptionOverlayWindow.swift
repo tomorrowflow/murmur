@@ -18,6 +18,27 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var state: AudioTranscriptionOverlayState = .hidden
     @Published var errorText: String = ""
     @Published var elapsedSeconds: Int = 0
+    /// Set once per session. The level callback fires ~20 times a second and
+    /// used to re-assign the three target properties every time whenever the
+    /// icon happened to be nil (the plain hotkey path never sets one), firing
+    /// three `objectWillChange` notifications per audio buffer.
+    private(set) var didPopulateTarget = false
+
+    func populateTargetOnce(icon: NSImage?, name: String?, windowDetail: String?) {
+        guard !didPopulateTarget else { return }
+        didPopulateTarget = true
+        targetAppIcon = icon
+        targetAppName = name
+        targetWindowDetail = windowDetail
+    }
+
+    func resetTarget() {
+        didPopulateTarget = false
+        targetAppIcon = nil
+        targetAppName = nil
+        targetWindowDetail = nil
+    }
+
     @Published var targetAppIcon: NSImage?
     @Published var targetAppName: String?
     /// Where the transcription will be pasted — typically the terminal
@@ -284,13 +305,22 @@ class AudioTranscriptionOverlayWindow {
     }
 
     func show(state: AudioTranscriptionOverlayState) {
-        DispatchQueue.main.async { [self] in
+        // Run inline when already on main. Hopping through the main queue would
+        // queue the panel behind whatever the caller does next — and the PTT path
+        // goes straight on to start the audio engine, which stalls main for 1-2s
+        // on a Bluetooth mic. The overlay is the user's only confirmation that the
+        // double-tap registered; it must not wait on the microphone.
+        onMain { [self] in
             let wasHidden = !(panel?.isVisible ?? false)
             viewModel.show(state: state)
             ensurePanel()
             if wasHidden { repositionPanel() }
             panel?.orderFront(nil)
         }
+    }
+
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
     func showError(_ message: String) {

@@ -143,8 +143,8 @@ class OpenClawSettingsViewModel: ObservableObject {
     func loadCredentials() {
         let defaults = UserDefaults.standard
         url = defaults.string(forKey: "openClaw.url") ?? ""
-        token = defaults.string(forKey: "openClaw.token") ?? ""
-        password = defaults.string(forKey: "openClaw.password") ?? ""
+        token = SecretsStore.get("openClaw.token") ?? ""
+        password = SecretsStore.get("openClaw.password") ?? ""
         sessionKey = defaults.string(forKey: "openClaw.sessionKey") ?? "voice-assistant"
         refreshStatus()
     }
@@ -152,8 +152,8 @@ class OpenClawSettingsViewModel: ObservableObject {
     func saveCredentials() {
         let defaults = UserDefaults.standard
         defaults.set(url, forKey: "openClaw.url")
-        defaults.set(token, forKey: "openClaw.token")
-        defaults.set(password, forKey: "openClaw.password")
+        SecretsStore.set(token, forKey: "openClaw.token")
+        SecretsStore.set(password, forKey: "openClaw.password")
         defaults.set(sessionKey, forKey: "openClaw.sessionKey")
     }
 
@@ -176,10 +176,12 @@ class OpenClawSettingsViewModel: ObservableObject {
     }
 
     func startObserving() {
-        // Set up the onStatusChange callback on the manager
+        // Register as an *additional* observer. Assigning `onStatusChange`
+        // here used to clobber the AppDelegate's handler, so opening this tab
+        // once froze the menu-bar OpenClaw status for the rest of the session.
         if let appDelegate = NSApp.delegate as? AppDelegate,
            let manager = appDelegate.openClawManagerPublic {
-            manager.onStatusChange = { [weak self] _, _, _ in
+            statusObserverToken = manager.addStatusObserver { [weak self] _, _, _ in
                 DispatchQueue.main.async {
                     self?.refreshStatus()
                 }
@@ -196,7 +198,15 @@ class OpenClawSettingsViewModel: ObservableObject {
     func stopObserving() {
         pollTimer?.invalidate()
         pollTimer = nil
+        if let token = statusObserverToken,
+           let appDelegate = NSApp.delegate as? AppDelegate,
+           let manager = appDelegate.openClawManagerPublic {
+            manager.removeStatusObserver(token)
+        }
+        statusObserverToken = nil
     }
+
+    private var statusObserverToken: UUID?
 
     func refreshStatus() {
         guard let appDelegate = NSApp.delegate as? AppDelegate,

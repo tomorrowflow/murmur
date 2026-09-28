@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import SharedModels
 
 struct ReadAloudSettingsView: View {
     @StateObject private var viewModel = ReadAloudSettingsViewModel()
@@ -7,14 +8,26 @@ struct ReadAloudSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
-                Section("Ollama") {
+                Section("LLM Server (OpenAI-compatible)") {
                     HStack(spacing: 8) {
-                        Text("Ollama URL")
+                        Text("Server URL")
                             .frame(width: 120, alignment: .leading)
                         TextField("", text: $viewModel.ollamaURL, prompt: Text("http://localhost:11434"))
                             .textFieldStyle(.roundedBorder)
                     }
                     .labelsHidden()
+
+                    HStack(spacing: 8) {
+                        Text("API Key")
+                            .frame(width: 120, alignment: .leading)
+                        SecureField("", text: $viewModel.llmServerAPIKey, prompt: Text("Optional — for authenticated servers"))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .labelsHidden()
+
+                    Text("Sent as a Bearer token to the LLM server. Leave empty for local servers like Ollama. Separate from the Ollama web-search key below.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
 
                     HStack(spacing: 8) {
                         Text("Model")
@@ -38,7 +51,7 @@ struct ReadAloudSettingsView: View {
                                 .font(.system(size: 12))
                         }
                         .buttonStyle(.plain)
-                        .help("Refresh model list from Ollama")
+                        .help("Refresh model list from the LLM server")
                         .disabled(viewModel.isLoadingModels)
                         if viewModel.isLoadingModels {
                             ProgressView()
@@ -142,11 +155,14 @@ struct ReadAloudSettingsView: View {
             .formStyle(.grouped)
         }
         .onAppear {
+            // load() assigns ollamaURL, which fires onChange below — so this
+            // view no longer kicks off its own refresh as well.
             viewModel.load()
-            viewModel.refreshModels()
         }
         .onChange(of: viewModel.ollamaURL) { _ in
-            viewModel.refreshModels()
+            // Debounced: this fires per keystroke in the Server URL field, and
+            // each refresh was a live /v1/models request.
+            viewModel.scheduleModelsRefresh()
         }
     }
 }
@@ -159,8 +175,9 @@ class ReadAloudSettingsViewModel: ObservableObject {
 
     @Published var ollamaURL: String = "" { didSet { persist(ollamaURL, forKey: "readAloud.ollamaURL") } }
     @Published var ollamaModel: String = "" { didSet { persist(ollamaModel, forKey: "readAloud.ollamaModel") } }
+    @Published var llmServerAPIKey: String = "" { didSet { persistSecret(llmServerAPIKey, forKey: LLMClient.serverAPIKeyDefaultsKey) } }
     @Published var webSearchEnabled: Bool = false { didSet { persist(webSearchEnabled, forKey: "readAloud.webSearchEnabled") } }
-    @Published var ollamaAPIKey: String = "" { didSet { persist(ollamaAPIKey, forKey: "readAloud.ollamaAPIKey") } }
+    @Published var ollamaAPIKey: String = "" { didSet { persistSecret(ollamaAPIKey, forKey: "readAloud.ollamaAPIKey") } }
     @Published var resumeBehavior: String = "ask" { didSet { persist(resumeBehavior, forKey: "readAloud.resumeBehavior") } }
     @Published var draftEditingEditor: String = "auto" { didSet { persist(draftEditingEditor, forKey: "draftEditing.editor") } }
     @Published var obsidianPluginReachable: Bool = false
@@ -172,21 +189,37 @@ class ReadAloudSettingsViewModel: ObservableObject {
         UserDefaults.standard.set(value, forKey: key)
     }
 
+    private func persistSecret(_ value: String, forKey key: String) {
+        guard !isLoading else { return }
+        SecretsStore.set(value, forKey: key)
+    }
+
     func load() {
         isLoading = true
         defer { isLoading = false }
         let defaults = UserDefaults.standard
         ollamaURL = defaults.string(forKey: "readAloud.ollamaURL") ?? "http://localhost:11434"
         ollamaModel = defaults.string(forKey: "readAloud.ollamaModel") ?? ""
+        llmServerAPIKey = SecretsStore.get(LLMClient.serverAPIKeyDefaultsKey) ?? ""
         webSearchEnabled = defaults.bool(forKey: "readAloud.webSearchEnabled")
-        ollamaAPIKey = defaults.string(forKey: "readAloud.ollamaAPIKey") ?? ""
+        ollamaAPIKey = SecretsStore.get("readAloud.ollamaAPIKey") ?? ""
         resumeBehavior = defaults.string(forKey: "readAloud.resumeBehavior") ?? "ask"
         draftEditingEditor = defaults.string(forKey: "draftEditing.editor") ?? "auto"
     }
 
+    /// Coalesces the per-keystroke URL changes into one request.
+    private var modelsRefreshWorkItem: DispatchWorkItem?
+
+    func scheduleModelsRefresh() {
+        modelsRefreshWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.refreshModels() }
+        modelsRefreshWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: item)
+    }
+
     func checkObsidianPlugin() {
         Task {
-            let reachable = ObsidianAdapter.isCompanionRunning()
+            let reachable = await ObsidianAdapter.isCompanionRunning()
             await MainActor.run {
                 self.obsidianPluginReachable = reachable
             }
@@ -197,7 +230,7 @@ class ReadAloudSettingsViewModel: ObservableObject {
         isLoadingModels = true
         let url = ollamaURL
         Task {
-            let models = await OllamaClient.listModels(baseURL: url)
+            let models = await LLMClient.listModels(baseURL: url)
             await MainActor.run {
                 self.availableModels = models
                 self.isLoadingModels = false

@@ -127,8 +127,8 @@ class ReadAloudManager {
     private var escapeGlobalMonitor: Any?
     private var escapeLocalMonitor: Any?
 
-    // Ollama
-    private let ollamaClient = OllamaClient()
+    // LLM
+    private let llmClient = LLMClient()
 
     // Settings
     private var resumeBehavior: ReadAloudResumeBehavior {
@@ -230,11 +230,32 @@ class ReadAloudManager {
             NSLog("ReadAloud: BT prime engine failed: \(error.localizedDescription)")
             return
         }
-        await withCheckedContinuation { continuation in
-            player.scheduleBuffer(buffer, at: nil, options: []) {
+        // The buffer-completion callback is the normal resume path, but it
+        // never fires if the Bluetooth device stalls or vanishes mid-codec-
+        // switch — which would suspend this task forever and wedge the whole
+        // recap queue behind a session that never plays. Race it against a
+        // hard timeout; resuming exactly once is guarded by the lock.
+        let resumed = NSLock()
+        var didResume = false
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish: (String) -> Void = { reason in
+                resumed.lock()
+                let first = !didResume
+                didResume = true
+                resumed.unlock()
+                guard first else { return }
+                if reason != "completed" {
+                    NSLog("ReadAloud: BT prime \(reason) — continuing without full prime")
+                }
                 continuation.resume()
             }
+            player.scheduleBuffer(buffer, at: nil, options: []) {
+                finish("completed")
+            }
             player.play()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2.5) {
+                finish("timed out")
+            }
         }
         engine.stop()
         NSLog("ReadAloud: BT output primed")
@@ -254,6 +275,20 @@ class ReadAloudManager {
             handler(event)
             return event.keyCode == 53 ? nil : event
         }
+    }
+
+    /// A manager released without `stop()` (a hotkey teardown that nils the
+    /// reference, or a new session replacing an old one) would otherwise keep
+    /// its local Escape monitor registered forever, and a local monitor that
+    /// returns nil for keyCode 53 swallows Escape everywhere in the app.
+    deinit {
+        let global = escapeGlobalMonitor
+        let local = escapeLocalMonitor
+        let cleanup = {
+            if let global = global { NSEvent.removeMonitor(global) }
+            if let local = local { NSEvent.removeMonitor(local) }
+        }
+        if Thread.isMainThread { cleanup() } else { DispatchQueue.main.async(execute: cleanup) }
     }
 
     private func removeEscapeMonitor() {
@@ -436,6 +471,10 @@ class ReadAloudManager {
 
         guard !Task.isCancelled else { return }
         await MainActor.run {
+            // Natural end of the session: hand the audio stage back. reset()
+            // does the same on explicit stop; without this, a session that
+            // simply finished left media paused and the pause flag armed.
+            MediaRemoteController.shared.resumeIfWePaused()
             self.state = .complete
         }
     }
@@ -457,9 +496,9 @@ class ReadAloudManager {
             // Optional web search
             var searchContext = ""
             if UserDefaults.standard.bool(forKey: "readAloud.webSearchEnabled") {
-                let results = await ollamaClient.webSearch(query: question)
+                let results = await llmClient.webSearch(query: question)
                 if !results.isEmpty {
-                    searchContext = "\n\n" + OllamaClient.formatSearchResults(results)
+                    searchContext = "\n\n" + LLMClient.formatSearchResults(results)
                     NSLog("ReadAloud: web search returned \(results.count) results")
                 }
             }
@@ -583,16 +622,30 @@ class ReadAloudManager {
             }
             await MainActor.run { self.answerTTSTask = ttsTask }
 
-            for try await token in ollamaClient.streamChat(system: systemPrompt, user: userMessage) {
+            // A sentence only becomes complete when end punctuation is followed
+            // by whitespace. Tracking that lets us skip the split for most
+            // tokens — it used to run over the whole accumulated answer on
+            // every single one, which is quadratic in the answer length.
+            var previousEndedWithSentencePunctuation = false
+
+            for try await token in llmClient.streamChat(system: systemPrompt, user: userMessage) {
                 guard !Task.isCancelled else { break }
 
                 fullAnswer += token
-                let stripped = OllamaClient.stripThinkBlocks(fullAnswer)
+                let stripped = LLMClient.stripThinkBlocks(fullAnswer)
 
                 await MainActor.run {
                     self.streamingAnswer = stripped
                     self.delegate?.readAloudDidUpdateStreamingAnswer(stripped)
                 }
+
+                let boundaryPossible = Self.tokenCouldCompleteSentence(
+                    token,
+                    previousEndedWithSentencePunctuation: previousEndedWithSentencePunctuation
+                )
+                previousEndedWithSentencePunctuation = Self.endsWithSentencePunctuation(fullAnswer)
+
+                guard boundaryPossible else { continue }
 
                 // Feed complete sentences to TTS queue
                 let allSentences = SmartSentenceSplitter.splitIntoSentences(stripped)
@@ -607,7 +660,7 @@ class ReadAloudManager {
             }
 
             // Queue remaining text
-            let finalStripped = OllamaClient.stripThinkBlocks(fullAnswer)
+            let finalStripped = LLMClient.stripThinkBlocks(fullAnswer)
             let finalSentences = SmartSentenceSplitter.splitIntoSentences(finalStripped)
             if finalSentences.count > ttsQueuedCount {
                 let remaining = Array(finalSentences[ttsQueuedCount...])
@@ -692,28 +745,32 @@ class ReadAloudManager {
     private func playWavData(_ data: Data) async throws {
         try Task.checkCancellation()
 
-        // Collect audio for export
-        audioSegments.append(data)
+        // Collect audio for export. audioSegments/currentPlayer are owned by
+        // the main thread (stop/export/interrupt mutate them there); this
+        // task runs on the cooperative pool, so hop for every mutation.
+        await MainActor.run { collectAudioSegment(data) }
 
         // Per user setting: pause Spotify/Music/Podcasts/etc. for the whole
         // playback session. resumeIfWePaused() in the session-end path
         // restores them. Idempotent — repeated chunks won't re-pause.
+        //
+        // Re-check cancellation first: the MainActor hop above can land
+        // after stop()/reset() already scheduled the resume, and a pause()
+        // from this cancelled task would cancel that resume and leave
+        // `didPause` stuck for the next session.
+        try Task.checkCancellation()
         if AudioDuckMode.current.pausesMediaDuringPlayback {
             MediaRemoteController.shared.pause()
         }
 
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("readAloud_tts_\(UUID().uuidString).wav")
-        try data.write(to: tempURL)
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        let player = try AVAudioPlayer(contentsOf: tempURL)
+        // Played straight from memory — no temp file per sentence.
+        let player = try AVAudioPlayer(data: data)
         player.prepareToPlay()
         // Apply current mute state. Pacing still uses the real player
         // duration so the transcript advances at the natural rate even
         // while silenced.
         player.volume = isMuted ? 0 : 1
-        currentPlayer = player
+        await MainActor.run { currentPlayer = player }
 
         // Bluetooth output (AirPods etc.) takes 1-2s to switch from A2DP to
         // a profile that handles low-latency playback. Without a pre-warm,
@@ -757,16 +814,51 @@ class ReadAloudManager {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        currentPlayer = nil
+        await MainActor.run {
+            // Only clear our own player — stop()/skip may have already
+            // installed a different one.
+            if currentPlayer === player { currentPlayer = nil }
+        }
+    }
+
+    // MARK: - Streaming sentence-boundary heuristics
+
+    private static let sentencePunctuation: Set<Character> = [".", "!", "?"]
+
+    /// True when `text`'s last non-space character can end a sentence.
+    static func endsWithSentencePunctuation(_ text: String) -> Bool {
+        guard let last = text.reversed().first(where: { !$0.isWhitespace }) else { return false }
+        return sentencePunctuation.contains(last)
+    }
+
+    /// Whether appending `token` could have produced a new *complete* sentence.
+    ///
+    /// The splitter only breaks on end punctuation followed by whitespace, so a
+    /// boundary needs either both inside this token, or punctuation already
+    /// pending from earlier text plus leading whitespace here.
+    static func tokenCouldCompleteSentence(
+        _ token: String,
+        previousEndedWithSentencePunctuation: Bool
+    ) -> Bool {
+        if previousEndedWithSentencePunctuation, token.first?.isWhitespace == true { return true }
+        var sawPunctuation = false
+        for character in token {
+            if sentencePunctuation.contains(character) {
+                sawPunctuation = true
+            } else if sawPunctuation, character.isWhitespace {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Translation
 
-    /// Detect if text is non-English using Ollama.
+    /// Detect if text is non-English using the LLM.
     private func detectNonEnglish(_ text: String) async -> Bool {
         let sample = String(text.prefix(300))
         do {
-            let result = try await ollamaClient.chat(
+            let result = try await llmClient.chat(
                 system: "You are a language detector. Reply with ONLY the two-letter ISO 639-1 language code of the text. Nothing else.",
                 user: sample
             )
@@ -783,10 +875,10 @@ class ReadAloudManager {
         }
     }
 
-    /// Translate text to English using Ollama.
+    /// Translate text to English using the LLM.
     private func translateToEnglish(_ text: String) async -> String? {
         do {
-            let result = try await ollamaClient.chat(
+            let result = try await llmClient.chat(
                 system: "You are a translator. Translate the following text to English. Output ONLY the translated text, nothing else. Preserve paragraph structure.",
                 user: text
             )
@@ -799,6 +891,28 @@ class ReadAloudManager {
     }
 
     // MARK: - Reset
+
+
+    /// Upper bound on retained export audio. Segments are 24 kHz 16-bit mono
+    /// (~2.9 MB per minute of speech), so a long document would otherwise grow
+    /// this without limit for an export the user may never request.
+    private static let maxAudioSegmentBytes = 150 * 1024 * 1024
+    private var audioSegmentBytes = 0
+    private var didWarnAudioSegmentLimit = false
+
+    /// Append to the export buffer unless the budget is spent.
+    private func collectAudioSegment(_ data: Data) {
+        guard audioSegmentBytes + data.count <= Self.maxAudioSegmentBytes else {
+            if !didWarnAudioSegmentLimit {
+                didWarnAudioSegmentLimit = true
+                NSLog("Audio export buffer hit its %d MB limit — later audio won't be included in an export",
+                      Self.maxAudioSegmentBytes / (1024 * 1024))
+            }
+            return
+        }
+        audioSegmentBytes += data.count
+        audioSegments.append(data)
+    }
 
     private func reset() {
         removeEscapeMonitor()
@@ -823,6 +937,8 @@ class ReadAloudManager {
         currentInterruptIndex = 0
         isPaused = false
         audioSegments = []
+        audioSegmentBytes = 0
+        didWarnAudioSegmentLimit = false
         state = .idle
     }
 }

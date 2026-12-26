@@ -167,12 +167,21 @@ extension AppDelegate {
         cancelUtteranceSilenceTimer()
         sttHasCapturedVoice = false
 
+        // "Scratch that" drops the sentence before it, without needing the LLM.
+        let spoken = UserDefaults.standard.object(forKey: Self.backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
+        if spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !text.isEmpty {
+            print("Dictation: everything was taken back with \"scratch that\" — nothing to paste")
+            drainRecapQueueIfIdle()
+            return
+        }
+
         // Without a pinned target (Cmd+Opt+C), the text lands in whatever is in front.
         let destinationApp = targetApp ?? NSWorkspace.shared.frontmostApplication
         let store = DictationModeStore.shared
         let mode = store.match(bundleID: destinationApp?.bundleIdentifier, host: targetHost)
         let dictation = Dictation(
             raw: text,
+            spoken: spoken,
             durationSeconds: audioDurationSeconds,
             mode: mode,
             targetApp: targetApp,
@@ -188,13 +197,18 @@ extension AppDelegate {
                 mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe
             ))
         } else {
-            deliver(dictation, finalText: text)
+            deliver(dictation, finalText: spoken)
         }
     }
 
+    static let backtrackKey = "dictation.backtrack"
+
     /// Everything about one finished dictation that delivery and history need.
     struct Dictation {
+        /// What the speech model heard.
         let raw: String
+        /// `raw` after "scratch that"; what cleanup and paste start from.
+        let spoken: String
         let durationSeconds: Double
         let mode: DictationMode?
         let targetApp: NSRunningApplication?
@@ -219,7 +233,7 @@ extension AppDelegate {
     private func refineAndDeliver(_ d: Dictation, system: String) {
         audioOverlay?.show(state: .refining)
         Task {
-            let final = await refined(d.raw, system: system) ?? d.raw
+            let final = await refined(d.spoken, system: system) ?? d.spoken
             await MainActor.run { self.deliver(d, finalText: final) }
         }
     }

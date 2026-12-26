@@ -26,12 +26,12 @@ struct GeneralSettingsView: View {
                 Section("Audio Ducking") {
                     Picker("Mode", selection: $duckModeRaw) {
                         Text("Off").tag(AudioDuckMode.off.rawValue)
-                        Text("Duck during recording").tag(AudioDuckMode.recording.rawValue)
+                        Text("Mute speakers during recording").tag(AudioDuckMode.recording.rawValue)
                         Text("Pause other media during recording and playback").tag(AudioDuckMode.recordingAndPlayback.rawValue)
                     }
                     .pickerStyle(.radioGroup)
 
-                    Text("Off: Murmur leaves system audio alone.\nDuck during recording: master volume drops while STT is recording, reducing mic bleed from speakers — does not affect playback.\nPause during recording and playback: pauses Spotify/Music/Podcasts (or any app that owns macOS Now Playing) while Murmur is recording or reading aloud, and resumes when finished. Master volume is left alone — your TTS plays at normal level.")
+                    Text("Off: Murmur leaves system audio alone.\nMute speakers during recording: the speakers go silent while you dictate, so a movie or call playing on this Mac isn't transcribed. Turning the volume down isn't enough: speech recognition still picks up quiet playback word for word. Headphones are left alone, since they don't reach the mic.\nPause during recording and playback: pauses Spotify/Music/Podcasts (or any app that owns macOS Now Playing) while Murmur is recording or reading aloud, and resumes when finished. Master volume is left alone — your TTS plays at normal level.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

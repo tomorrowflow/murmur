@@ -181,6 +181,7 @@ let package = Package(
             name: "TestNeuTTS",
             dependencies: ["SharedModels"],
             path: "tests/test-neutts"),
+        .executableTarget(name: "TestMicBleed", dependencies: ["SharedModels"], path: "tests/test-mic-bleed"),
         .testTarget(
             name: "SharedModelsTests",
             dependencies: ["SharedModels"],

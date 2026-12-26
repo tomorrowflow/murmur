@@ -101,12 +101,12 @@ struct DictationSettingsView: View {
     private func labeledEditor(_ title: String, text: Binding<String>, placeholder: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-            ZStack(alignment: .topLeading) {
-                if text.wrappedValue.isEmpty {
-                    Text(placeholder).foregroundColor(.secondary).padding(.top, 8).padding(.leading, 5)
+            TextEditor(text: text).font(.body).frame(minHeight: 54)
+                .overlay(alignment: .topLeading) {
+                    if text.wrappedValue.isEmpty {
+                        Text(placeholder).foregroundColor(.secondary).padding(.leading, 5).allowsHitTesting(false)
+                    }
                 }
-                TextEditor(text: text).font(.body).frame(minHeight: 54)
-            }
         }
     }
 
@@ -116,8 +116,19 @@ struct DictationSettingsView: View {
         return parts.isEmpty ? "No apps or websites yet" : parts.joined(separator: ", ")
     }
 
+    /// Names for the default modes' apps, shown even when the app isn't installed.
+    private static let knownAppNames: [String: String] = [
+        "com.todesktop.230313mzl4w4u92": "Cursor", "com.exafunction.windsurf": "Windsurf",
+        "com.jetbrains.intellij": "IntelliJ IDEA", "dev.zed.Zed": "Zed", "com.microsoft.VSCode": "Visual Studio Code",
+        "com.apple.dt.Xcode": "Xcode", "com.superhuman.electron": "Superhuman", "net.shinyfrog.bear": "Bear",
+        "md.obsidian": "Obsidian", "com.hnc.Discord": "Discord", "ru.keepcoder.Telegram": "Telegram",
+        "net.whatsapp.WhatsApp": "WhatsApp", "com.tinyspeck.slackmacgap": "Slack", "com.microsoft.Outlook": "Microsoft Outlook",
+    ]
+
     static func appName(for bundleID: String) -> String {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            return knownAppNames[bundleID] ?? bundleID
+        }
         return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
     }
 }

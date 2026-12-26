@@ -1,5 +1,6 @@
 import AVFoundation
 import FluidAudio
+import SharedModels
 import Foundation
 import os
 
@@ -28,7 +29,33 @@ final class LiveTranscriber: ObservableObject {
 
     private init() {}
 
-    var isDownloaded: Bool { FileManager.default.fileExists(atPath: Self.modelFolder.path) }
+    /// The encoder is what FluidAudio checks too; the folder alone appears as soon as a download starts.
+    var isDownloaded: Bool {
+        FileManager.default.fileExists(atPath: Self.modelFolder.appendingPathComponent("encoder/encoder_int8.mlmodelc").path)
+    }
+
+    /// Progress while the model downloads; nil otherwise.
+    @Published private(set) var meter: DownloadMeter?
+
+    /// Downloads the model without loading it into memory. Safe to call repeatedly.
+    func download() async throws {
+        guard !isDownloaded, meter == nil else { return }
+        meter = DownloadMeter(totalBytes: ModelCatalog.nemotron.bytes)
+        defer { meter = nil }
+        let base = Self.modelFolder.deletingLastPathComponent().deletingLastPathComponent()
+        try await DownloadUtils.downloadRepo(.nemotronStreaming560, to: base) { progress in
+            Task { @MainActor in LiveTranscriber.shared.meter?.apply(progress) }
+        }
+        objectWillChange.send()
+    }
+
+    /// Removes the download; turns live text off first.
+    func delete() {
+        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        unload()
+        try? FileManager.default.removeItem(at: Self.modelFolder)
+        objectWillChange.send()
+    }
 
     /// Downloads (first time) and loads the model. Safe to call repeatedly.
     func prepare() async {
@@ -36,6 +63,7 @@ final class LiveTranscriber: ObservableObject {
         state = .loading
         let mgr = StreamingModelVariant.nemotron560ms.createManager()
         do {
+            try await download()
             try await mgr.loadModels()
             // The first chunks after loading run ~3 s slow; spend that on silence now, not on the first dictation.
             try await mgr.appendAudio(Self.buffer([Float](repeating: 0, count: 32000)))

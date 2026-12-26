@@ -19,6 +19,7 @@ final class NeuTTSSettingsModel: ObservableObject {
     @Published private(set) var isDownloaded = NeuTTSEngine.isDownloaded
     @Published private(set) var canClone = NeuTTSEngine.canClone
     @Published private(set) var download: Download = .idle
+    @Published private(set) var meter: DownloadMeter?
     @Published private(set) var builtIn = NeuTTSEngine.builtInVoices()
     @Published private(set) var cloned = NeuTTSEngine.clonedVoices()
     @Published private(set) var previewing: String?
@@ -35,8 +36,15 @@ final class NeuTTSSettingsModel: ObservableObject {
     /// The model (about 80 MB) and, with `encoder`, the voice encoder for cloning (about 50 MB).
     func downloadFiles(encoder: Bool) async -> Bool {
         let files = NeuTTSEngine.models(token: HuggingFaceAccount.shared.token)
-        let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.download = .running(p) } }
+        let report: @Sendable (Double) -> Void = { p in
+            Task { @MainActor in
+                self.download = .running(p)
+                self.meter?.update(fraction: p)
+            }
+        }
         download = .running(0)
+        meter = DownloadMeter(totalBytes: encoder && files.isReady ? 50_000_000 : ModelCatalog.neutts.bytes)
+        defer { meter = nil }
         do {
             if !files.isReady { try await files.downloadModel(progress: report) }
             if encoder { try await files.downloadVoiceEncoder(progress: report) }
@@ -47,6 +55,13 @@ final class NeuTTSSettingsModel: ObservableObject {
             download = .failed(error.localizedDescription)
             return false
         }
+    }
+
+    /// Removes the model files; cloned voices are kept.
+    func deleteModel() {
+        try? FileManager.default.removeItem(at: NeuTTSEngine.modelsFolder)
+        if engine == .neutts { engine = .kokoro }
+        reload()
     }
 
     func preview(_ voice: NeuTTSVoice) {

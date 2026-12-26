@@ -155,6 +155,8 @@ extension AppDelegate {
         let targetApp = sttPushToTalkTargetApp
         let targetWindow = sttPushToTalkTargetWindow
         let targetHost = targetApp == nil ? nil : sttPushToTalkTargetHost
+        let returnOverride = sttPushToTalkActive ? sttReturnOverride : nil
+        sttReturnOverride = nil
         sttPushToTalkActive = false
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
@@ -187,7 +189,7 @@ extension AppDelegate {
             targetApp: targetApp,
             destinationApp: destinationApp,
             targetWindow: targetWindow,
-            sendReturn: (mode?.autoEnter ?? .inherit).resolve(global: globalSendReturn)
+            sendReturn: returnOverride ?? (mode?.autoEnter ?? .inherit).resolve(global: globalSendReturn)
         )
         if let mode { print("Dictation mode: \(mode.name) (app=\(destinationApp?.bundleIdentifier ?? "-"), host=\(targetHost ?? "-"))") }
 

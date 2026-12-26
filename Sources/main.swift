@@ -76,6 +76,8 @@ extension KeyboardShortcuts.Name {
     /// Option+Space while holding Right Option: keep recording after release.
     /// Registered only for the length of a hold, so it never steals Option+Space otherwise.
     static let handsFreeLock = Self("handsFreeLock")
+    /// Option+Return while holding Right Option: flip whether this dictation presses Return.
+    static let returnToggle = Self("returnToggle")
 }
 
 /// A single physical modifier-key event. The global and local event monitors can each deliver
@@ -176,6 +178,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     /// Host of the browser tab in front when recording started, for website modes.
     var sttPushToTalkTargetHost: String?
     var handsFreeLockRegistered = false
+    var returnToggleRegistered = false
+    /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
+    var sttReturnOverride: Bool?
     // Auto-record silence handling: when recording starts right after a Claude
     // recap (not when user triggered PTT manually), auto-cancel if the user
     // never speaks. Prevents the queue from stalling on an unanswered recap.
@@ -331,6 +336,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         }
 
         setupHandsFreeLockShortcut()
+        setupReturnToggleShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in
             self?.showTranscriptionHistory()

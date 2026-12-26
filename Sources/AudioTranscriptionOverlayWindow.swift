@@ -26,6 +26,8 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     /// Tallest the live text has been this dictation; it doesn't shrink, so the overlay doesn't bob
     /// when the shown text jumps to the start of a newer sentence.
     @Published var liveTextHeight: CGFloat = 0
+    /// Shown once the user flips Return for this dictation (Option+Return); nil hides the badge.
+    @Published var sendsReturn: Bool?
     /// Set once per session. The level callback fires ~20 times a second and
     /// used to re-assign the three target properties every time whenever the
     /// icon happened to be nil (the plain hotkey path never sets one), firing
@@ -152,6 +154,16 @@ struct AudioTranscriptionOverlayView: View {
                     .lineLimit(1)
 
                 Spacer()
+
+                if let sends = viewModel.sendsReturn, viewModel.state == .listening || viewModel.state == .transcribing {
+                    HStack(spacing: 3) {
+                        Image(systemName: "return")
+                        if !sends { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)) }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(sends ? .accentColor : .secondary)
+                    .help(sends ? "Will press Return after pasting" : "Won't press Return after pasting")
+                }
 
                 stateIndicator
 

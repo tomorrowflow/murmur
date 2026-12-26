@@ -43,7 +43,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Recording")
             } footer: {
-                Text("Press Escape to cancel a recording without pasting. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
+                Text("Press Escape to cancel a recording without pasting. Press Return while holding Right Option to flip, for this dictation only, whether Return is pressed after pasting. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
                     .font(.caption).foregroundColor(.secondary)
             }
 

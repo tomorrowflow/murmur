@@ -116,7 +116,7 @@ extension AppDelegate {
                 onStop: { self.stopSTTPushToTalk() },
                 onReset: { self.resetRightOptionState() }
             )
-            syncHandsFreeLockShortcut()
+            syncHoldShortcuts()
         }
     }
 
@@ -132,15 +132,46 @@ extension AppDelegate {
         handsFreeLockRegistered = false
     }
 
-    /// The hotkey is registered exactly while Right Option is held for a recording, so a
-    /// Carbon hotkey swallows the Space (no stray non-breaking space in the target app)
-    /// and Option+Space behaves normally the rest of the time.
-    func syncHandsFreeLockShortcut() {
-        let enabled = UserDefaults.standard.object(forKey: "ptt.spaceToHandsFree") as? Bool ?? true
-        let want = enabled && rightOptionState == .recording
-        guard want != handsFreeLockRegistered else { return }
-        if want { KeyboardShortcuts.enable(.handsFreeLock) } else { KeyboardShortcuts.disable(.handsFreeLock) }
-        handsFreeLockRegistered = want
+    /// The hold hotkeys (Space, Return) are registered exactly while Right Option is held for a
+    /// recording, so a Carbon hotkey swallows the key (no stray character in the target app)
+    /// and Option+Space / Option+Return behave normally the rest of the time.
+    func syncHoldShortcuts() {
+        let holding = rightOptionState == .recording
+        let wantLock = holding && (UserDefaults.standard.object(forKey: "ptt.spaceToHandsFree") as? Bool ?? true)
+        if wantLock != handsFreeLockRegistered {
+            if wantLock { KeyboardShortcuts.enable(.handsFreeLock) } else { KeyboardShortcuts.disable(.handsFreeLock) }
+            handsFreeLockRegistered = wantLock
+        }
+        if holding != returnToggleRegistered {
+            if holding { KeyboardShortcuts.enable(.returnToggle) } else { KeyboardShortcuts.disable(.returnToggle) }
+            returnToggleRegistered = holding
+        }
+    }
+
+    func setupReturnToggleShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.return, modifiers: [.option]), for: .returnToggle)
+        KeyboardShortcuts.onKeyDown(for: .returnToggle) { [weak self] in
+            self?.toggleReturnForThisDictation()
+        }
+        KeyboardShortcuts.disable(.returnToggle)
+        returnToggleRegistered = false
+    }
+
+    /// Whether the dictation in progress would press Return, before any flip.
+    func usualSendReturn() -> Bool {
+        let global = UserDefaults.standard.object(forKey: "ptt.stt.sendReturn") as? Bool ?? true
+        let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
+        let mode = DictationModeStore.shared.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
+        return (mode?.autoEnter ?? .inherit).resolve(global: global)
+    }
+
+    private func toggleReturnForThisDictation() {
+        guard rightOptionState == .recording else { return }
+        let sends = !(sttReturnOverride ?? usualSendReturn())
+        sttReturnOverride = sends
+        audioOverlay?.viewModel.sendsReturn = sends
+        print("PTT: Return flipped for this dictation → \(sends ? "press" : "don't press") Return")
+        PTTTonePlayer.shared.playInterruptTone()
     }
 
     private func lockHandsFree() {
@@ -150,7 +181,7 @@ extension AppDelegate {
         // A later Option press stops the recording; it must come after this moment.
         rightOptionHandsFreeArmedAt = ProcessInfo.processInfo.systemUptime
         PTTTonePlayer.shared.playInterruptTone()
-        syncHandsFreeLockShortcut()
+        syncHoldShortcuts()
     }
 
     /// One run-loop turn, so a freshly-ordered-front overlay panel commits its
@@ -262,7 +293,7 @@ extension AppDelegate {
         rightOptionState = .idle
         rightOptionResetTimer?.invalidate()
         rightOptionResetTimer = nil
-        syncHandsFreeLockShortcut()
+        syncHoldShortcuts()
     }
 
     private func startOpenClawPushToTalk() {
@@ -436,6 +467,8 @@ extension AppDelegate {
             }
         }
         sttPushToTalkTargetHost = nil
+        sttReturnOverride = nil
+        audioOverlay?.viewModel.sendsReturn = nil
         if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
             BrowserContext.fetchHost(for: app) { [weak self] host in
                 guard let self = self, self.sttStartGeneration == generation else { return }

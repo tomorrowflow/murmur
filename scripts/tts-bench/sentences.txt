@@ -1,0 +1,6 @@
+I moved the cleanup prompt into the shared library, so modes and refinement use the same code.
+All sixty-eight tests pass, and nothing has been pushed yet.
+The build finished in 22 seconds and Murmur is answering on port 7878.
+Should the four default modes stay off, or do you want them on by default?
+Nemotron reached a word error rate of 2.4 percent while you were still talking.
+Next, I will compare NeuTTS and Kokoro on the same sentences, and save the audio for you.

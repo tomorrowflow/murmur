@@ -63,6 +63,9 @@ let package = Package(
         .executable(
             name: "TestStreamingDictation",
             targets: ["TestStreamingDictation"]),
+        .executable(
+            name: "TestTTSBench",
+            targets: ["TestTTSBench"]),
         .library(
             name: "SharedModels",
             targets: ["SharedModels"])
@@ -164,6 +167,10 @@ let package = Package(
             name: "TestStreamingDictation",
             dependencies: ["SharedModels", "FluidAudio"],
             path: "tests/test-streaming-dictation"),
+        .executableTarget(
+            name: "TestTTSBench",
+            dependencies: ["FluidAudio"],
+            path: "tests/test-tts-bench"),
         .testTarget(
             name: "SharedModelsTests",
             dependencies: ["SharedModels"],

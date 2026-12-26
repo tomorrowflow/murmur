@@ -7,7 +7,7 @@ public enum NeuTTSError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notDownloaded: return "NeuTTS isn't downloaded yet. Download it in Settings → Read Aloud."
+        case .notDownloaded: return "NeuTTS isn't downloaded yet. Download it in Settings → Models."
         case .encoderMissing: return "Cloning needs the voice encoder. Download it first."
         case .voiceFileMissing(let name): return "The voice file for \(name) is missing."
         case .failed(let message): return message
@@ -36,6 +36,9 @@ public actor NeuTTSEngine {
     public static func models(token: String? = nil) -> NeuTTSModels {
         NeuTTSModels(source: NeuTTSModels.huggingFace(), token: token, folder: modelsFolder)
     }
+
+    /// A small file of the gated repo: whether a token may read it tells whether its terms are accepted.
+    public static var accessCheckURL: URL { NeuTTSModels.huggingFace().appendingPathComponent("SHA256SUMS") }
 
     public static var isDownloaded: Bool { models().isReady }
     public static var canClone: Bool { FileManager.default.fileExists(atPath: models().voiceEncoder.path) }

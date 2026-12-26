@@ -5,9 +5,13 @@ import UniformTypeIdentifiers
 
 struct DictationSettingsView: View {
     @AppStorage("stt.language") private var language = "en"
-    @AppStorage("stt.preventSleep") private var preventSleep = true
-    @AppStorage("ptt.spaceToHandsFree") private var spaceToHandsFree = true
     @AppStorage("stt.leaveOnClipboard") private var leaveOnClipboard = false
+    @AppStorage("ptt.stt.sendReturn") private var sendReturn = true
+    @AppStorage("ptt.stt.promptRefinement") private var promptRefinement = false
+    @AppStorage("ptt.maxRecordingSeconds") private var maxRecordingSeconds = 300
+    @AppStorage("ptt.cursorAnchoredOverlay") private var cursorAnchoredOverlay = false
+    @AppStorage("ptt.autoStopAfterSilence") private var autoStopAfterSilence = false
+    @AppStorage("ptt.silenceTimeoutSeconds") private var silenceTimeoutSeconds: Double = 5.0
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
     @AppStorage(AppDelegate.translateToKey) private var translateTo = ""
     @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
@@ -30,6 +34,40 @@ struct DictationSettingsView: View {
     var body: some View {
         Form {
             Section {
+                Picker("Maximum length", selection: $maxRecordingSeconds) {
+                    Text("3 minutes").tag(180)
+                    Text("5 minutes").tag(300)
+                    Text("10 minutes").tag(600)
+                    Text("Unlimited").tag(0)
+                }
+                Toggle("Stop after silence", isOn: $autoStopAfterSilence)
+                if autoStopAfterSilence {
+                    HStack {
+                        Text("Silence timeout")
+                        Slider(value: $silenceTimeoutSeconds, in: 1.0...10.0, step: 0.5)
+                        Text(String(format: "%.1f s", silenceTimeoutSeconds))
+                            .monospacedDigit().foregroundColor(.secondary).frame(width: 44, alignment: .trailing)
+                    }
+                }
+                Toggle("Skip long pauses before transcribing", isOn: $trimSilence)
+                LivePreviewRow()
+                Toggle("Show a small indicator at the text cursor instead of the overlay", isOn: $cursorAnchoredOverlay)
+            } header: {
+                Text("Recording")
+            } footer: {
+                caption("Live text uses the Nemotron model from Models; what gets pasted still comes from your speech recognition model.")
+            }
+
+            Section {
+                Toggle("Press Return after pasting", isOn: $sendReturn)
+                Toggle("Leave the transcript on the clipboard", isOn: $leaveOnClipboard)
+            } header: {
+                Text("Pasting")
+            } footer: {
+                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
+            }
+
+            Section {
                 Picker("Language", selection: $language) {
                     ForEach(Self.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
@@ -40,35 +78,20 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Language")
             } footer: {
-                Text("Language is used by WhisperKit; Parakeet v3 detects its 25 European languages by itself, Parakeet v2 is English only. Translation goes through the LLM from the Read Aloud settings, so it needs that model to be reachable; modes can choose their own target.")
-                    .font(.caption).foregroundColor(.secondary)
+                caption("Language is used by WhisperKit; Parakeet v3 detects its 25 European languages by itself, Parakeet v2 is English only. Translation uses the LLM from Accounts; modes can choose their own target.")
             }
 
             Section {
-                Toggle("Keep the Mac awake while recording", isOn: $preventSleep)
-                Toggle("Press Space while holding Right Option to go hands-free", isOn: $spaceToHandsFree)
-                Toggle("Leave the transcript on the clipboard after pasting", isOn: $leaveOnClipboard)
                 Toggle("Say \u{201C}scratch that\u{201D} to drop the sentence before it", isOn: $backtrack)
-                Toggle("Skip long pauses before transcribing", isOn: $trimSilence)
-            } header: {
-                Text("Recording")
-            } footer: {
-                Text("Press Escape to cancel a recording without pasting. Press Return while holding Right Option to flip, for this dictation only, whether Return is pressed after pasting. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
-                    .font(.caption).foregroundColor(.secondary)
-            }
-
-            LivePreviewSection()
-
-            Section {
-                labeledEditor("Instructions for every dictation", text: $userInstructions,
+                Toggle("Clean up dictations longer than 5 seconds with the LLM", isOn: $promptRefinement)
+                labeledEditor("Instructions for every cleanup", text: $userInstructions,
                               placeholder: "e.g. Use British English. Write numbers as digits.")
                 labeledEditor("About me", text: $aboutMe,
                               placeholder: "Names, products and terms you use, so they are spelled right.")
             } header: {
-                Text("Your instructions")
+                Text("Cleanup")
             } footer: {
-                Text("Added to the cleanup prompt whenever text goes through the LLM (a mode matched, or Prompt Refinement is on).")
-                    .font(.caption).foregroundColor(.secondary)
+                caption("Cleanup runs through the LLM from Accounts when a mode matches, a translation is set, or the long-dictation cleanup is on. It removes filler words, fixes punctuation and follows your instructions.")
             }
 
             Section {
@@ -99,7 +122,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Modes")
             } footer: {
-                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Read Aloud settings; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser.")
+                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
@@ -110,6 +133,10 @@ struct DictationSettingsView: View {
                 editing = nil
             } onCancel: { editing = nil }
         }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundColor(.secondary)
     }
 
     private func labeledEditor(_ title: String, text: Binding<String>, placeholder: String) -> some View {
@@ -252,29 +279,32 @@ private struct ModeEditor: View {
 }
 
 /// Live text in the recording overlay, from Nemotron-560 streaming. The paste still uses the normal transcription.
-struct LivePreviewSection: View {
+struct LivePreviewRow: View {
     @AppStorage(LiveTranscriber.enabledKey) private var enabled = false
     @ObservedObject private var live = LiveTranscriber.shared
 
     var body: some View {
-        Section {
-            Toggle("Show live text while recording", isOn: $enabled)
-                .onChange(of: enabled) { on in
-                    if on { Task { await live.prepare() } } else { live.unload() }
-                }
-            if enabled { status }
-        } header: {
-            Text("Live Preview")
-        } footer: {
-            Text("Shows your words in the recording overlay as you speak, using the Nemotron streaming model (about 600 MB download, kept in memory while this is on). What gets pasted still comes from your chosen transcription model.")
-                .font(.caption).foregroundColor(.secondary)
-        }
+        Toggle("Show live text while recording", isOn: $enabled)
+            .onChange(of: enabled) { on in
+                if on { Task { await live.prepare() } } else { live.unload() }
+            }
+        if enabled && !isReady { LiveModelStatus() }
     }
 
-    @ViewBuilder private var status: some View {
+    private var isReady: Bool {
+        if case .ready = live.state { return true }
+        return false
+    }
+}
+
+/// The Nemotron model's state, with the action that fits it.
+struct LiveModelStatus: View {
+    @ObservedObject private var live = LiveTranscriber.shared
+
+    var body: some View {
         switch live.state {
         case .ready:
-            Label("Ready", systemImage: "checkmark.circle").foregroundColor(.secondary)
+            Label("Loaded", systemImage: "checkmark.circle.fill").foregroundColor(.green)
         case .loading:
             HStack {
                 ProgressView().controlSize(.small)
@@ -288,7 +318,11 @@ struct LivePreviewSection: View {
                 Button("Try Again") { Task { await live.prepare() } }
             }
         case .notDownloaded:
-            Button("Load Model") { Task { await live.prepare() } }
+            HStack {
+                Text(live.isDownloaded ? "Downloaded, not loaded" : "Not downloaded (about 600 MB)").foregroundColor(.secondary)
+                Spacer()
+                Button(live.isDownloaded ? "Load" : "Download") { Task { await live.prepare() } }
+            }
         }
     }
 }

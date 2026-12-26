@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import SwiftUI
 import SharedModels
+import FluidAudio
 import UniformTypeIdentifiers
 
 /// Engine choice, NeuTTS download, voice picker and voice cloning, shown at the top of the Read Aloud tab.
@@ -15,9 +16,6 @@ final class NeuTTSSettingsModel: ObservableObject {
     @Published var selectedVoiceID: String = NeuTTSEngine.selectedVoice?.id ?? "amelia" {
         didSet { UserDefaults.standard.set(selectedVoiceID, forKey: NeuTTSEngine.voiceKey) }
     }
-    @Published var token: String = SecretsStore.get(NeuTTSEngine.tokenKey) ?? "" {
-        didSet { SecretsStore.set(token.isEmpty ? nil : token, forKey: NeuTTSEngine.tokenKey) }
-    }
     @Published private(set) var isDownloaded = NeuTTSEngine.isDownloaded
     @Published private(set) var canClone = NeuTTSEngine.canClone
     @Published private(set) var download: Download = .idle
@@ -26,15 +24,6 @@ final class NeuTTSSettingsModel: ObservableObject {
     @Published private(set) var previewing: String?
     @Published var lastError: String?
     private var player: AVAudioPlayer?
-
-    static let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/token")
-    var hasCLIToken: Bool { FileManager.default.fileExists(atPath: Self.tokenFile.path) }
-
-    func useCLIToken() {
-        if let t = try? String(contentsOf: Self.tokenFile, encoding: .utf8) {
-            token = t.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
 
     func reload() {
         isDownloaded = NeuTTSEngine.isDownloaded
@@ -45,7 +34,7 @@ final class NeuTTSSettingsModel: ObservableObject {
 
     /// The model (about 80 MB) and, with `encoder`, the voice encoder for cloning (about 50 MB).
     func downloadFiles(encoder: Bool) async -> Bool {
-        let files = NeuTTSEngine.models(token: token.isEmpty ? nil : token)
+        let files = NeuTTSEngine.models(token: HuggingFaceAccount.shared.token)
         let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.download = .running(p) } }
         download = .running(0)
         do {
@@ -109,7 +98,9 @@ struct ReadAloudVoiceSection: View {
             }
             .pickerStyle(.segmented)
 
-            if model.engine == .neutts {
+            if model.engine == .kokoro {
+                KokoroVoiceRow()
+            } else {
                 if model.isDownloaded {
                     voicePicker
                     clonedList
@@ -135,7 +126,7 @@ struct ReadAloudVoiceSection: View {
     private var footer: String {
         switch model.engine {
         case .kokoro:
-            return "Kokoro's voice is chosen in Audio Devices."
+            return "Kokoro is downloaded under Models. It reads English best."
         case .neutts:
             let fallback = model.isDownloaded ? "" : "Until it's downloaded, Read Aloud keeps using Kokoro. "
             return "NeuTTS runs on this Mac, about 3× faster than Kokoro in our test. \(fallback)NeuTTS Mini 1 is under the NeuTTS Open License 1.1; built-in voices come from FLEURS (CC BY 4.0) and Common Voice (CC0)."
@@ -143,43 +134,7 @@ struct ReadAloudVoiceSection: View {
     }
 
     @ViewBuilder private var downloadRows: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("NeuTTS needs its model (about 80 MB) from Hugging Face. Accept the model's terms there, then paste a read token.")
-                .font(.callout)
-            HStack {
-                SecureField("Hugging Face token", text: $model.token)
-                if model.hasCLIToken {
-                    Button("Use Token from hf auth login") { model.useCLIToken() }
-                }
-            }
-            HStack {
-                Button("Open Model Page") {
-                    NSWorkspace.shared.open(URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
-                }
-                Spacer()
-                downloadButton(encoder: false, label: "Download NeuTTS")
-            }
-            downloadStatus
-            Text("The token is kept in the Keychain and only sent to huggingface.co.")
-                .font(.caption).foregroundColor(.secondary)
-        }
-    }
-
-    @ViewBuilder private func downloadButton(encoder: Bool, label: String) -> some View {
-        if case .running = model.download {
-            ProgressView().controlSize(.small)
-        } else {
-            Button(label) { Task { _ = await model.downloadFiles(encoder: encoder) } }
-                .disabled(model.token.isEmpty)
-        }
-    }
-
-    @ViewBuilder private var downloadStatus: some View {
-        switch model.download {
-        case .idle: EmptyView()
-        case .running(let p): ProgressView(value: p)
-        case .failed(let message): Text(message).font(.caption).foregroundColor(.red)
-        }
+        NeuTTSDownloadRow(model: model)
     }
 
     private var voicePicker: some View {
@@ -227,6 +182,87 @@ struct ReadAloudVoiceSection: View {
                 Button { model.delete(voice) } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)
                     .help("Delete this voice")
+            }
+        }
+    }
+}
+
+/// Download state for NeuTTS, shown in Read Aloud until it's there and always under Models.
+struct NeuTTSDownloadRow: View {
+    @ObservedObject var model: NeuTTSSettingsModel
+    @ObservedObject private var account = HuggingFaceAccount.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NeuTTS Mini 1")
+                    Text(model.isDownloaded ? (model.canClone ? "Downloaded, with the voice encoder for cloning" : "Downloaded")
+                                            : "About 80 MB, from Hugging Face")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
+                if case .running = model.download {
+                    ProgressView().controlSize(.small)
+                } else if !model.isDownloaded {
+                    if account.token == nil {
+                        Button("Sign In to Hugging Face…") { SettingsNavigator.shared.page = .accounts }
+                    } else {
+                        Button("Download") { Task { _ = await model.downloadFiles(encoder: false) } }
+                            .disabled(account.status.blocksDownload)
+                    }
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                }
+            }
+            switch model.download {
+            case .idle: EmptyView()
+            case .running(let p): ProgressView(value: p)
+            case .failed(let message): Text(message).font(.caption).foregroundColor(.red)
+            }
+            if !model.isDownloaded, case .noAccess = account.status {
+                Text("Accept the model's terms on Hugging Face first (Accounts).").font(.caption).foregroundColor(.orange)
+            }
+        }
+    }
+}
+
+/// Kokoro's voice, with a sample. Needs the Kokoro model loaded (Models).
+struct KokoroVoiceRow: View {
+    @ObservedObject private var models = ModelStateManager.shared
+    @AppStorage("kokoroVoice") private var voice = TtsConstants.recommendedVoice
+    @State private var testing = false
+    @State private var sound: NSSound?
+
+    var body: some View {
+        if let tts = models.loadedTtsManager {
+            HStack {
+                Picker("Voice", selection: $voice) {
+                    ForEach(TtsConstants.availableVoices, id: \.self) { v in
+                        Text(v == TtsConstants.recommendedVoice ? "\(v) (recommended)" : v).tag(v)
+                    }
+                }
+                .onChange(of: voice) { v in Task { try? await tts.setDefaultVoice(v) } }
+                Button {
+                    testing = true
+                    Task {
+                        defer { testing = false }
+                        if let wav = try? await tts.synthesize(text: "Hello! This is how I sound when Murmur reads to you.", voice: voice) {
+                            sound?.stop()
+                            sound = NSSound(data: wav)
+                            sound?.play()
+                        }
+                    }
+                } label: { Image(systemName: testing ? "hourglass" : "play.circle") }
+                    .buttonStyle(.borderless)
+                    .help("Play a sample")
+                    .disabled(testing)
+            }
+        } else {
+            HStack {
+                Text("Load Kokoro under Models to choose its voice.").foregroundColor(.secondary)
+                Spacer()
+                Button("Open Models") { SettingsNavigator.shared.page = .models }
             }
         }
     }
@@ -457,7 +493,7 @@ struct CloneVoiceSheet: View {
 
     private func transcribeClip() async {
         guard let parakeet = ModelStateManager.shared.loadedParakeetTranscriber else {
-            error = "Load a Parakeet model in the Settings tab first, or type the transcript."
+            error = "Load a Parakeet model under Models first, or type the transcript."
             return
         }
         working = "Transcribing…"

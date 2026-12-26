@@ -7,13 +7,28 @@ extension Notification.Name {
     static let claudeExposeToLanDidChange = Notification.Name("claudeExposeToLanDidChange")
 }
 
+/// The Claude Code page (recaps, tool approvals) or the Network page (LAN API, hosts); they share one model.
 struct ClaudeSettingsView: View {
+    enum Part { case claudeCode, network }
+    let part: Part
     @StateObject private var viewModel = ClaudeSettingsViewModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Form {
-                Section("Claude Code Recap") {
+        Form {
+            if part == .claudeCode { claudeCodeSections } else { networkSections }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            viewModel.load()
+            viewModel.reloadHosts()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ClaudeHostRegistry.didChangeNotification)) { _ in
+            viewModel.reloadHosts()
+        }
+    }
+
+    @ViewBuilder private var claudeCodeSections: some View {
+                Section("Recaps") {
                     Toggle(isOn: $viewModel.recapEnabled) {
                         HStack {
                             Text("Read Claude recap aloud")
@@ -36,12 +51,12 @@ struct ClaudeSettingsView: View {
                         .disabled(!viewModel.recapEnabled)
                     }
 
-                    Text("Cleans up the assistant's final message before it's spoken. Regex strips code blocks, paths, markdown, and PIDs. LLM summary rewrites it for speech using the model configured under Read Aloud.")
+                    Text("Cleans up the assistant's final message before it's spoken. Regex strips code blocks, paths, markdown, and PIDs. LLM summary rewrites it for speech using the LLM from Accounts.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
 
-                Section("Tool Approvals") {
+                Section("Tools") {
                     Toggle(isOn: $viewModel.autoApproveTools) {
                         HStack {
                             Text("Auto-approve tool requests")
@@ -56,8 +71,10 @@ struct ClaudeSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
+    }
 
-                Section("Network") {
+    @ViewBuilder private var networkSections: some View {
+                Section("HTTP API") {
                     Toggle(isOn: $viewModel.exposeToLan) {
                         HStack {
                             Text("Expose HTTP API to LAN")
@@ -93,16 +110,6 @@ struct ClaudeSettingsView: View {
                         }
                     }
                 }
-            }
-            .formStyle(.grouped)
-        }
-        .onAppear {
-            viewModel.load()
-            viewModel.reloadHosts()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ClaudeHostRegistry.didChangeNotification)) { _ in
-            viewModel.reloadHosts()
-        }
     }
 
     // MARK: - Pending
@@ -261,15 +268,5 @@ class ClaudeSettingsViewModel: ObservableObject {
         ClaudeHostRegistry.shared.updateLabel(ip: ip, label: label)
         // Don't reload here — it'd clobber the text field while the user is
         // typing. Notification arrives from the registry; we absorb it.
-    }
-}
-
-// MARK: - View controller
-
-class ClaudeSettingsViewController: NSViewController {
-    override func loadView() {
-        let hostingView = NSHostingView(rootView: ClaudeSettingsView())
-        hostingView.frame = NSRect(x: 0, y: 0, width: 500, height: 500)
-        self.view = hostingView
     }
 }

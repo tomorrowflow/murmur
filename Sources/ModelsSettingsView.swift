@@ -5,24 +5,43 @@ import Hub
 import SharedModels
 
 @MainActor
-struct SettingsView: View {
+struct ModelsSettingsView: View {
     @StateObject private var modelState = ModelStateManager.shared
     @State private var downloadingModels: Set<String> = []
     @State private var downloadProgress: [String: Double] = [:]
     @State private var downloadErrors: [String: String] = [:]
 
+    @StateObject private var neutts = NeuTTSSettingsModel()
+
     let whisperModels = ModelData.availableModels
+
+    private func sectionHeader(_ title: String, by maker: String) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Text("by \(maker)").font(.caption).foregroundColor(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 8)
+    }
+
+    private func modelBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) { content() }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+    }
 
 
     var body: some View {
         VStack(spacing: 0) {
             // Header
             VStack(alignment: .leading, spacing: 8) {
-                Text("Murmur Settings")
+                Text("Models")
                     .font(.title2)
                     .fontWeight(.semibold)
 
-                Text("Choose a speech recognition model")
+                Text("Speech recognition, live text and voices. Everything runs on this Mac.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
             }
@@ -130,6 +149,12 @@ struct SettingsView: View {
                             }
                         }
                     )
+
+                    sectionHeader("Live text", by: "Nemotron streaming")
+                    modelBox { LiveModelStatus() }
+
+                    sectionHeader("NeuTTS", by: "Neuphonic")
+                    modelBox { NeuTTSDownloadRow(model: neutts) }
                 }
                 .padding()
             }
@@ -265,33 +290,6 @@ struct SettingsView: View {
                     modelState.setLoadingState(for: modelName, state: .notDownloaded)
                 }
             }
-        }
-    }
-}
-
-class SettingsWindowController: NSWindowController {
-    convenience init() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 500),
-            styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Settings"
-        window.center()
-        window.isReleasedWhenClosed = false  // Prevent window from being released when closed
-        
-        let hostingController = NSHostingController(rootView: SettingsView())
-        window.contentViewController = hostingController
-        
-        self.init(window: window)
-    }
-    
-    func showWindow() {
-        // Ensure window operations happen on main thread with proper timing
-        DispatchQueue.main.async { [weak self] in
-            self?.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
         }
     }
 }

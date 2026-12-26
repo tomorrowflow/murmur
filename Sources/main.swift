@@ -105,8 +105,8 @@ enum OptionDoubleTapState {
 
 class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDelegate, OpenClawRecordingManagerDelegate, PodcastManagerDelegate, ReadAloudManagerDelegate, DraftEditingManagerDelegate, CallCaptureManagerDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
-    var settingsWindow: SettingsWindowController?
     private var unifiedWindow: UnifiedManagerWindow?
+    private var statsWindow: StatsWindow?
     private var historyWindow: TranscriptionHistoryWindow?
 
     private var displayTimer: Timer?
@@ -288,6 +288,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         menu.addItem(openClawHintItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "View History...", action: #selector(showTranscriptionHistory), keyEquivalent: "h"))
+        menu.addItem(NSMenuItem(title: "Stats...", action: #selector(openStats), keyEquivalent: ""))
 
         // Capture Call submenu — repopulated on open via NSMenuDelegate.
         let captureItem = NSMenuItem(title: "Capture Call", action: nil, keyEquivalent: "")
@@ -509,7 +510,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         if unifiedWindow == nil {
             unifiedWindow = UnifiedManagerWindow()
         }
-        unifiedWindow?.showWindow(tab: .general)
+        unifiedWindow?.showWindow()
+    }
+
+    @objc func openStats() {
+        if statsWindow == nil { statsWindow = StatsWindow() }
+        statsWindow?.show()
     }
 
     func showLaunchAtLoginPrompt() {

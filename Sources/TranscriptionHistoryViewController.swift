@@ -409,7 +409,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
                 NSPasteboard.general.setString(result, forType: .string)
                 AppNotifier.notify(title: "Cleaned up again\(mode.map { " (\($0.name))" } ?? "") — copied", body: result)
             } catch {
-                AppNotifier.notify(title: "Couldn't clean up again", body: "The LLM didn't answer: \(error.localizedDescription). Check the model in Read Aloud settings.")
+                AppNotifier.notify(title: "Couldn't clean up again", body: "The LLM didn't answer: \(error.localizedDescription). Check the LLM in Settings → Accounts.")
             }
         }
     }

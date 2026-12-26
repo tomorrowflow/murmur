@@ -255,7 +255,7 @@ extension AppDelegate {
             await MainActor.run {
                 if result == nil, let language {
                     AppNotifier.notify(title: "Couldn't translate into \(language)",
-                                       body: "The LLM didn't answer, so the original text was pasted. Check the model in Read Aloud settings.")
+                                       body: "The LLM didn't answer, so the original text was pasted. Check the LLM in Settings → Accounts.")
                 }
                 self.deliver(d, finalText: result ?? d.spoken)
             }

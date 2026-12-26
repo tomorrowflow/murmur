@@ -1,140 +1,153 @@
 import Cocoa
 import SwiftUI
 
-enum ManagerTab: Int {
-    case general = 0
-    case settings = 1
-    case shortcuts = 2
-    case audioDevices = 3
-    case openClaw = 4
-    case podcast = 5
-    case readAloud = 6
-    case claude = 7
-    case dictation = 8
-    case stats = 9
-    case dictionary = 10
+/// The pages of the Settings window, in sidebar order.
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case general, audio, accounts, models
+    case dictation, dictionary
+    case readAloud, claudeCode, draftEditing, openClaw, podcast, callCapture
+    case network
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .audio: return "Audio"
+        case .accounts: return "Accounts"
+        case .models: return "Models"
+        case .dictation: return "Dictation"
+        case .dictionary: return "Dictionary"
+        case .readAloud: return "Read Aloud"
+        case .claudeCode: return "Claude Code"
+        case .draftEditing: return "Draft Editing"
+        case .openClaw: return "OpenClaw"
+        case .podcast: return "Podcast"
+        case .callCapture: return "Call Capture"
+        case .network: return "Network"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .audio: return "speaker.wave.2"
+        case .accounts: return "person.crop.circle"
+        case .models: return "cpu"
+        case .dictation: return "mic"
+        case .dictionary: return "character.book.closed"
+        case .readAloud: return "book"
+        case .claudeCode: return "terminal"
+        case .draftEditing: return "doc.text"
+        case .openClaw: return "bubble.left.and.bubble.right"
+        case .podcast: return "radio"
+        case .callCapture: return "phone"
+        case .network: return "network"
+        }
+    }
+
+    /// Sidebar groups: app-wide setup, dictation, then one page per feature.
+    static let groups: [[SettingsPage]] = [
+        [.general, .audio, .accounts, .models],
+        [.dictation, .dictionary],
+        [.readAloud, .claudeCode, .draftEditing, .openClaw, .podcast, .callCapture],
+        [.network],
+    ]
+
+    @MainActor @ViewBuilder var content: some View {
+        switch self {
+        case .general: Form { StartupSection(); ShortcutKeysSection(); OptionKeySection() }.formStyle(.grouped)
+        case .audio: Form { AudioDevicesSection(); AudioWhileRecordingSection() }.formStyle(.grouped)
+        case .accounts: Form { HuggingFaceSection(); LLMServerSection(); WebSearchKeySection() }.formStyle(.grouped)
+        case .models: ModelsSettingsView()
+        case .dictation: DictationSettingsView()
+        case .dictionary: DictionarySettingsView()
+        case .readAloud: Form { ReadAloudVoiceSection(); ReadAloudAnswersSection() }.formStyle(.grouped)
+        case .claudeCode: ClaudeSettingsView(part: .claudeCode)
+        case .draftEditing: Form { DraftEditingSection() }.formStyle(.grouped)
+        case .openClaw: OpenClawSettingsView()
+        case .podcast: PodcastSettingsView()
+        case .callCapture: Form { CallCaptureSection() }.formStyle(.grouped)
+        case .network: ClaudeSettingsView(part: .network)
+        }
+    }
 }
 
-class UnifiedManagerWindow: NSWindowController {
-    private var tabViewController: NSTabViewController!
-    private var generalViewController: GeneralSettingsViewController?
-    private var shortcutsViewController: ShortcutsSettingsViewController?
-    private var audioDevicesViewController: AudioDevicesViewController?
-    private var openClawViewController: OpenClawSettingsViewController?
-    private var podcastViewController: PodcastSettingsViewController?
-    private var readAloudViewController: ReadAloudSettingsViewController?
-    private var claudeViewController: ClaudeSettingsViewController?
+/// The selected page, so a section can send you to another page ("Sign in under Accounts").
+@MainActor
+final class SettingsNavigator: ObservableObject {
+    static let shared = SettingsNavigator()
+    @Published var page: SettingsPage = .general
+}
 
-    override init(window: NSWindow?) {
+struct SettingsRootView: View {
+    @ObservedObject private var navigator = SettingsNavigator.shared
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: Binding(get: { navigator.page }, set: { if let p = $0 { navigator.page = p } })) {
+                ForEach(SettingsPage.groups, id: \.first) { group in
+                    Section {
+                        ForEach(group) { page in
+                            Label(page.title, systemImage: page.symbol).tag(page)
+                        }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+        } detail: {
+            navigator.page.content
+                .id(navigator.page)
+                .navigationTitle(navigator.page.title)
+        }
+    }
+}
+
+final class UnifiedManagerWindow: NSWindowController {
+    init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 850, height: 750),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 720),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Murmur Settings"
+        window.minSize = NSSize(width: 720, height: 520)
+        window.contentViewController = NSHostingController(rootView: SettingsRootView())
+        window.setContentSize(NSSize(width: 900, height: 720))
+        window.setFrameAutosaveName("MurmurSettings")
+        super.init(window: window)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func showWindow(page: SettingsPage? = nil) {
+        if let page { SettingsNavigator.shared.page = page }
+        if window?.isVisible == false { window?.center() }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// Stats lives in its own window, opened from the menu bar next to History.
+final class StatsWindow: NSWindowController {
+    init() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 560),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Murmur"
-        window.minSize = NSSize(width: 600, height: 550)
-
+        window.title = "Murmur Stats"
+        window.contentViewController = NSHostingController(rootView: DictationStatsView())
+        window.setContentSize(NSSize(width: 640, height: 560))
         super.init(window: window)
-
-        setupTabView()
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func setupTabView() {
-        tabViewController = NSTabViewController()
-        tabViewController.tabStyle = .toolbar
-
-        // General Tab
-        generalViewController = GeneralSettingsViewController()
-        let generalTab = NSTabViewItem(viewController: generalViewController!)
-        generalTab.label = "General"
-        generalTab.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "General")
-        tabViewController.addTabViewItem(generalTab)
-
-        // Settings Tab. Host SettingsView directly rather than building a
-        // whole NSWindow and stealing its content view: that detached the
-        // hosting controller's view from its own window (breaking responder
-        // and appearance containment) behind three force unwraps, and left the
-        // orphaned window alive for the process lifetime.
-        let settingsViewController = NSHostingController(rootView: SettingsView())
-        let settingsTab = NSTabViewItem(viewController: settingsViewController)
-        settingsTab.label = "Settings"
-        settingsTab.image = NSImage(systemSymbolName: "gear", accessibilityDescription: "Settings")
-        tabViewController.addTabViewItem(settingsTab)
-
-        // Shortcuts Tab
-        shortcutsViewController = ShortcutsSettingsViewController()
-        let shortcutsTab = NSTabViewItem(viewController: shortcutsViewController!)
-        shortcutsTab.label = "Shortcuts"
-        shortcutsTab.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Shortcuts")
-        tabViewController.addTabViewItem(shortcutsTab)
-
-        // Audio Devices Tab
-        audioDevicesViewController = AudioDevicesViewController()
-        let audioDevicesTab = NSTabViewItem(viewController: audioDevicesViewController!)
-        audioDevicesTab.label = "Audio Devices"
-        audioDevicesTab.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: "Audio Devices")
-        tabViewController.addTabViewItem(audioDevicesTab)
-
-        // OpenClaw Tab
-        openClawViewController = OpenClawSettingsViewController()
-        let openClawTab = NSTabViewItem(viewController: openClawViewController!)
-        openClawTab.label = "OpenClaw"
-        openClawTab.image = NSImage(systemSymbolName: "network", accessibilityDescription: "OpenClaw")
-        tabViewController.addTabViewItem(openClawTab)
-
-        // Podcast Tab
-        podcastViewController = PodcastSettingsViewController()
-        let podcastTab = NSTabViewItem(viewController: podcastViewController!)
-        podcastTab.label = "Podcast"
-        podcastTab.image = NSImage(systemSymbolName: "radio", accessibilityDescription: "Podcast")
-        tabViewController.addTabViewItem(podcastTab)
-
-        // Read Aloud Tab
-        readAloudViewController = ReadAloudSettingsViewController()
-        let readAloudTab = NSTabViewItem(viewController: readAloudViewController!)
-        readAloudTab.label = "Read Aloud"
-        readAloudTab.image = NSImage(systemSymbolName: "book.fill", accessibilityDescription: "Read Aloud")
-        tabViewController.addTabViewItem(readAloudTab)
-
-        // Claude Tab
-        claudeViewController = ClaudeSettingsViewController()
-        let claudeTab = NSTabViewItem(viewController: claudeViewController!)
-        claudeTab.label = "Claude"
-        claudeTab.image = NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: "Claude")
-        tabViewController.addTabViewItem(claudeTab)
-
-        // Dictation Tab: language, recording behaviour, instructions and modes
-        let dictationTab = NSTabViewItem(viewController: NSHostingController(rootView: DictationSettingsView()))
-        dictationTab.label = "Dictation"
-        dictationTab.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "Dictation")
-        tabViewController.addTabViewItem(dictationTab)
-
-        // Stats Tab
-        let statsTab = NSTabViewItem(viewController: NSHostingController(rootView: DictationStatsView()))
-        statsTab.label = "Stats"
-        statsTab.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Stats")
-        tabViewController.addTabViewItem(statsTab)
-
-        // Dictionary Tab: words, snippets, learned suggestions
-        let dictionaryTab = NSTabViewItem(viewController: NSHostingController(rootView: DictionarySettingsView()))
-        dictionaryTab.label = "Dictionary"
-        dictionaryTab.image = NSImage(systemSymbolName: "character.book.closed", accessibilityDescription: "Dictionary")
-        tabViewController.addTabViewItem(dictionaryTab)
-
-        window?.contentViewController = tabViewController
-    }
-
-    func showWindow(tab: ManagerTab? = nil) {
-        if let tab = tab {
-            tabViewController.selectedTabViewItemIndex = tab.rawValue
-        }
-
-        window?.center()
+    func show() {
+        if window?.isVisible == false { window?.center() }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

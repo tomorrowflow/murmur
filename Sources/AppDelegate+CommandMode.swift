@@ -114,7 +114,7 @@ extension AppDelegate {
             } catch {
                 self.audioOverlay?.showError("Command failed: the LLM didn't answer")
                 AppNotifier.notify(title: "Command failed",
-                                   body: "\u{201C}\(spoken)\u{201D}: the LLM didn't answer (\(error.localizedDescription)). Check the model in Read Aloud settings.")
+                                   body: "\u{201C}\(spoken)\u{201D}: the LLM didn't answer (\(error.localizedDescription)). Check the LLM in Settings → Accounts.")
             }
         }
     }

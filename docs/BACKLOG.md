@@ -2,9 +2,9 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-Pick these up after the settings rework.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in); the rest is open.
 
-## Now: settings rework
+## Done: settings rework
 
 The settings grew to 11 tabs with features spread across them. Interactive sorter with the
 current and proposed layout: https://claude.ai/artifact/N7hxtA4tH6etvNRYHrhCV4
@@ -46,6 +46,7 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 
 | Idea | Size | Why |
 |---|---|---|
+| **Talk over Read Aloud to interrupt it**, including Claude Code recaps and OpenClaw | medium | Today you interrupt by double-tap-and-hold Left Option (or stop with Escape). Talking over playback needs the mic open during playback with echo cancellation (voice processing, tested in TestMicBleed) and voice activity detection, so the speakers' own voice doesn't trigger it. For recaps, an interruption could reply to Claude instead of asking about the text. |
 | Keep headphone audio clear: record from the built-in mic while AirPods play | small | Avoids the Bluetooth profile switch (worse audio, 1–2 s start delay). |
 | Summary and title after a captured call | small | Calls produce a transcript only. |
 | Live transcription for calls | medium | Live text exists for dictation only. |

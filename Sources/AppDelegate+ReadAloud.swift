@@ -100,11 +100,7 @@ extension AppDelegate {
 
         currentStreamingTask = Task { [weak self] in
             do {
-                // Check for Kokoro inside the task (MainActor-isolated property)
-                let ttsManager = await MainActor.run { ModelStateManager.shared.loadedTtsManager }
-
-                if let ttsManager = ttsManager {
-                    let wavData = try await ttsManager.synthesize(text: selectedText)
+                if let wavData = try await ReadAloudSpeech.synthesize(selectedText) {
                     guard !Task.isCancelled else { return }
 
                     let sound = NSSound(data: wavData)

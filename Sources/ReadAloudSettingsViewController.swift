@@ -8,6 +8,8 @@ struct ReadAloudSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
+                ReadAloudVoiceSection()
+
                 Section("LLM Server (OpenAI-compatible)") {
                     HStack(spacing: 8) {
                         Text("Server URL")

@@ -64,6 +64,19 @@ APP_BUNDLE="$SCRIPT_DIR/build/${APP_NAME}.app"
 INSTALLED_APP="${INSTALL_DIR%/}/${APP_NAME}.app"
 INSTALLED_BINARY="$INSTALLED_APP/Contents/MacOS/${SCHEME}"
 
+# NeuTTS (Read Aloud voice option) is a git submodule whose framework is built once from source.
+# No report URL and a hard-off default, so this copy never sends usage reports.
+NEUTTS_DIR="$SCRIPT_DIR/ThirdParty/neutts"
+NEUTTS_XCFRAMEWORK="$NEUTTS_DIR/runtime/dist/apple/NeuTTS.xcframework"
+if [ ! -f "$NEUTTS_DIR/runtime/Package.swift" ]; then
+    echo "📥 Fetching the NeuTTS submodule..."
+    git -C "$SCRIPT_DIR" submodule update --init --recursive --depth 1 ThirdParty/neutts
+fi
+if [ ! -d "$NEUTTS_XCFRAMEWORK" ]; then
+    echo "🔧 Building NeuTTS.xcframework (first time only, a few minutes; needs cmake)..."
+    (cd "$NEUTTS_DIR/runtime" && NEUTTS_TELEMETRY_URL= NEUTTS_TELEMETRY_DEFAULT=-1 scripts/build_apple.sh --slices macos)
+fi
+
 echo "🔨 Building ${APP_NAME} (${BUILD_CONFIG})..."
 swift build -c "$BUILD_CONFIG" -Xswiftc -swift-version -Xswiftc 5
 # Ask SwiftPM where it put the products. Newer toolchains write to .build/out/Products/<Config>;
@@ -87,6 +100,13 @@ fi
 
 # Copy the binary (this IS the CFBundleExecutable — no wrapper script)
 cp "$BUILD_DIR/$SCHEME" "$APP_BUNDLE/Contents/MacOS/${SCHEME}"
+
+# NeuTTS built-in voices and the licence notices that must travel with them.
+mkdir -p "$APP_BUNDLE/Contents/Resources/NeuTTSVoices"
+cp "$NEUTTS_DIR/neutts/voices/"*.mtv "$NEUTTS_DIR/neutts/voices/voices.json" "$NEUTTS_DIR/neutts/voices/VOICES.md" \
+    "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/"
+cp "$NEUTTS_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-LICENSE"
+cp "$NEUTTS_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-THIRD_PARTY_NOTICES.md"
 
 # Copy SPM resource bundles into Contents/Resources/
 for bundle in "$BUILD_DIR"/*.bundle; do

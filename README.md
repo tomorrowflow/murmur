@@ -43,7 +43,7 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 
 ### Read Aloud
 
-- Kokoro (offline) or Gemini Live (streaming) TTS for any selected text.
+- Kokoro or **NeuTTS** (both offline) or Gemini Live (streaming) TTS for any selected text. NeuTTS has 22 voices in 9 languages, and can **clone a voice** from 5–8 s of recording (Settings → Read Aloud → Voice).
 - Live sentence highlighting, pause/resume, 15% speed boost on Gemini.
 - Ask follow-up questions mid-reading with push-to-talk — the LLM answers, then reading resumes.
 - **Mute toggle in the overlay header** silences the spoken audio while the transcript continues to scroll and highlight at the natural sentence pace — tap the speaker icon to drop the audio instantly without losing your place. State persists across sessions.
@@ -125,6 +125,8 @@ All shortcuts are customizable in **Settings → Shortcuts**.
 
 - macOS 14.0 or later
 - Xcode 15+ or Xcode Command Line Tools (Swift 5.9+)
+- CMake (`brew install cmake`): the first `./build.sh` compiles the NeuTTS framework from the `ThirdParty/neutts` submodule (clone with `--recurse-submodules`, or `build.sh` fetches it)
+- (Optional) A Hugging Face account that has accepted the [NeuTTS Mini 1](https://huggingface.co/neuphonic/neutts-mini-1) terms, to download the NeuTTS voice model in the app
 - (Optional) An OpenAI-compatible LLM server (Ollama, oMLX, LM Studio, llama.cpp, …) for prompt refinement, Q&A, and recap preprocessing
 - (Optional) Gemini API key for cloud TTS / transcription fallback
 

@@ -1,0 +1,3 @@
+[submodule "ThirdParty/neutts"]
+	path = ThirdParty/neutts
+	url = https://github.com/neuphonic/neutts.git

@@ -73,6 +73,9 @@ extension KeyboardShortcuts.Name {
     static let podcastToggle = Self("podcastToggle")
     static let draftEditing = Self("draftEditing")
     static let captureCall = Self("captureCall")
+    /// Option+Space while holding Right Option: keep recording after release.
+    /// Registered only for the length of a hold, so it never steals Option+Space otherwise.
+    static let handsFreeLock = Self("handsFreeLock")
 }
 
 /// A single physical modifier-key event. The global and local event monitors can each deliver
@@ -170,6 +173,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var sttPushToTalkStartTime: Date?
     var sttPushToTalkTargetApp: NSRunningApplication?
     var sttPushToTalkTargetWindow: AXUIElement?
+    /// Host of the browser tab in front when recording started, for website modes.
+    var sttPushToTalkTargetHost: String?
+    var handsFreeLockRegistered = false
     // Auto-record silence handling: when recording starts right after a Claude
     // recap (not when user triggered PTT manually), auto-cancel if the user
     // never speaks. Prevents the queue from stalling on an unanswered recap.
@@ -317,6 +323,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             }
             self.audioManager.toggleRecording()
         }
+
+        setupHandsFreeLockShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in
             self?.showTranscriptionHistory()

@@ -297,6 +297,12 @@ extension AppDelegate {
                 return
             }
 
+            // Keep the transcript for Screen Sharing / Universal Clipboard if asked.
+            if UserDefaults.standard.bool(forKey: "stt.leaveOnClipboard") {
+                print("📋 Leaving transcript on clipboard (setting)")
+                return
+            }
+
             // Restore clipboard
             pasteboard.clearContents()
             for (type, data) in savedItems {

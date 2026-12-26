@@ -10,6 +10,8 @@ enum ManagerTab: Int {
     case podcast = 5
     case readAloud = 6
     case claude = 7
+    case dictation = 8
+    case stats = 9
 }
 
 class UnifiedManagerWindow: NSWindowController {
@@ -104,6 +106,18 @@ class UnifiedManagerWindow: NSWindowController {
         claudeTab.label = "Claude"
         claudeTab.image = NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: "Claude")
         tabViewController.addTabViewItem(claudeTab)
+
+        // Dictation Tab: language, recording behaviour, instructions and modes
+        let dictationTab = NSTabViewItem(viewController: NSHostingController(rootView: DictationSettingsView()))
+        dictationTab.label = "Dictation"
+        dictationTab.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "Dictation")
+        tabViewController.addTabViewItem(dictationTab)
+
+        // Stats Tab
+        let statsTab = NSTabViewItem(viewController: NSHostingController(rootView: DictationStatsView()))
+        statsTab.label = "Stats"
+        statsTab.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Stats")
+        tabViewController.addTabViewItem(statsTab)
 
         window?.contentViewController = tabViewController
     }

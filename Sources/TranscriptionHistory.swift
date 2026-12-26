@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 /// Kind of history entry. Pre-existing entries without this field are treated
 /// as plain transcripts for backward compatibility.
@@ -21,9 +22,20 @@ struct TranscriptionEntry: Codable {
     /// For recap entries only: the LLM-rewritten version that was actually
     /// spoken. `text` always holds the raw assistant message.
     let spokenText: String?
+    /// Dictation only: what the speech engine heard, before LLM cleanup.
+    /// nil when the pasted text is the raw transcript.
+    var rawText: String? = nil
+    /// Dictation only: the app the text was pasted into.
+    var sourceAppName: String? = nil
+    var sourceBundleID: String? = nil
+    /// Dictation only: length of the recorded audio.
+    var durationSeconds: Double? = nil
+    /// Dictation only: the mode whose instructions shaped the text.
+    var modeName: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, text, timestamp, kind, title, audioFilename, spokenText
+        case rawText, sourceAppName, sourceBundleID, durationSeconds, modeName
     }
 
     init(text: String) {
@@ -78,6 +90,11 @@ struct TranscriptionEntry: Codable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         audioFilename = try c.decodeIfPresent(String.self, forKey: .audioFilename)
         spokenText = try c.decodeIfPresent(String.self, forKey: .spokenText)
+        rawText = try c.decodeIfPresent(String.self, forKey: .rawText)
+        sourceAppName = try c.decodeIfPresent(String.self, forKey: .sourceAppName)
+        sourceBundleID = try c.decodeIfPresent(String.self, forKey: .sourceBundleID)
+        durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds)
+        modeName = try c.decodeIfPresent(String.self, forKey: .modeName)
     }
 }
 
@@ -174,6 +191,18 @@ class TranscriptionHistory {
         let entry = TranscriptionEntry(text: text)
         insertEntry(entry)
         print("Added transcription to history: \(text)")
+    }
+
+    /// A finished dictation with everything needed to reprocess it or debug a bad output.
+    func addDictationEntry(text: String, rawText: String, app: NSRunningApplication?, durationSeconds: Double, modeName: String?) {
+        var entry = TranscriptionEntry(text: text)
+        entry.rawText = rawText == text ? nil : rawText
+        entry.sourceAppName = app?.localizedName
+        entry.sourceBundleID = app?.bundleIdentifier
+        entry.durationSeconds = durationSeconds
+        entry.modeName = modeName
+        insertEntry(entry)
+        print("Added dictation to history (\(text.count) chars, app=\(app?.localizedName ?? "-"), mode=\(modeName ?? "-"))")
     }
 
     func addRecapEntry(_ text: String, spokenText: String? = nil) {

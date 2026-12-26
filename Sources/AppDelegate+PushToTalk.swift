@@ -116,7 +116,41 @@ extension AppDelegate {
                 onStop: { self.stopSTTPushToTalk() },
                 onReset: { self.resetRightOptionState() }
             )
+            syncHandsFreeLockShortcut()
         }
+    }
+
+    // MARK: - Space to go hands-free
+
+    func setupHandsFreeLockShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.space, modifiers: [.option]), for: .handsFreeLock)
+        KeyboardShortcuts.onKeyDown(for: .handsFreeLock) { [weak self] in
+            self?.lockHandsFree()
+        }
+        // onKeyDown registers the hotkey; it stays live only while a hold is in progress.
+        KeyboardShortcuts.disable(.handsFreeLock)
+        handsFreeLockRegistered = false
+    }
+
+    /// The hotkey is registered exactly while Right Option is held for a recording, so a
+    /// Carbon hotkey swallows the Space (no stray non-breaking space in the target app)
+    /// and Option+Space behaves normally the rest of the time.
+    func syncHandsFreeLockShortcut() {
+        let enabled = UserDefaults.standard.object(forKey: "ptt.spaceToHandsFree") as? Bool ?? true
+        let want = enabled && rightOptionState == .recording
+        guard want != handsFreeLockRegistered else { return }
+        if want { KeyboardShortcuts.enable(.handsFreeLock) } else { KeyboardShortcuts.disable(.handsFreeLock) }
+        handsFreeLockRegistered = want
+    }
+
+    private func lockHandsFree() {
+        guard rightOptionState == .recording else { return }
+        print("PTT: Space pressed while holding → hands-free")
+        rightOptionState = .recordingToggle
+        // A later Option press stops the recording; it must come after this moment.
+        rightOptionHandsFreeArmedAt = ProcessInfo.processInfo.systemUptime
+        PTTTonePlayer.shared.playInterruptTone()
+        syncHandsFreeLockShortcut()
     }
 
     /// One run-loop turn, so a freshly-ordered-front overlay panel commits its
@@ -228,6 +262,7 @@ extension AppDelegate {
         rightOptionState = .idle
         rightOptionResetTimer?.invalidate()
         rightOptionResetTimer = nil
+        syncHandsFreeLockShortcut()
     }
 
     private func startOpenClawPushToTalk() {
@@ -398,6 +433,13 @@ extension AppDelegate {
                     sttPushToTalkTargetWindow = nil
                     print("STT PTT: captured target app: \(app.localizedName ?? "Unknown") (no focused window)")
                 }
+            }
+        }
+        sttPushToTalkTargetHost = nil
+        if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
+            BrowserContext.fetchHost(for: app) { [weak self] host in
+                guard let self = self, self.sttStartGeneration == generation else { return }
+                self.sttPushToTalkTargetHost = host
             }
         }
         stopTranscriptionIndicator()

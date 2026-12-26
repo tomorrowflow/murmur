@@ -53,7 +53,10 @@ public actor NeuTTSEngine {
     public static func builtInVoices() -> [NeuTTSVoice] {
         guard let folder = builtInFolder,
               let data = try? Data(contentsOf: folder.appendingPathComponent("voices.json")) else { return [] }
-        return (try? NeuTTSVoiceCatalog.parseBuiltIn(data)) ?? []
+        let voices = (try? NeuTTSVoiceCatalog.parseBuiltIn(data)) ?? []
+        // Japanese needs a separate 107 MB dictionary beside the model; without it those voices can't speak.
+        let hasJapanese = FileManager.default.fileExists(atPath: modelsFolder.appendingPathComponent("japanese").path)
+        return hasJapanese ? voices : voices.filter { $0.language != "ja" }
     }
 
     public static func clonedVoices() -> [NeuTTSVoice] {

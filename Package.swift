@@ -60,6 +60,9 @@ let package = Package(
         .executable(
             name: "TestEngineGate",
             targets: ["TestEngineGate"]),
+        .executable(
+            name: "TestStreamingDictation",
+            targets: ["TestStreamingDictation"]),
         .library(
             name: "SharedModels",
             targets: ["SharedModels"])
@@ -157,6 +160,10 @@ let package = Package(
             name: "TestEngineGate",
             dependencies: ["SharedModels"],
             path: "tests/test-engine-gate"),
+        .executableTarget(
+            name: "TestStreamingDictation",
+            dependencies: ["SharedModels", "FluidAudio"],
+            path: "tests/test-streaming-dictation"),
         .testTarget(
             name: "SharedModelsTests",
             dependencies: ["SharedModels"],

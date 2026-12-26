@@ -9,6 +9,7 @@ struct DictationSettingsView: View {
     @AppStorage("ptt.spaceToHandsFree") private var spaceToHandsFree = true
     @AppStorage("stt.leaveOnClipboard") private var leaveOnClipboard = false
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
+    @AppStorage(AppDelegate.translateToKey) private var translateTo = ""
     @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
     @AppStorage(DictationModeStore.instructionsKey) private var userInstructions = ""
     @AppStorage(DictationModeStore.aboutMeKey) private var aboutMe = ""
@@ -23,16 +24,23 @@ struct DictationSettingsView: View {
         ("uk", "Ukrainian"), ("ja", "Japanese"), ("ko", "Korean"), ("zh", "Chinese"),
     ]
 
+    /// Target languages for translation, by English name (what the LLM is told).
+    static var translationLanguages: [String] { languages.filter { $0.code != "auto" }.map(\.name) }
+
     var body: some View {
         Form {
             Section {
                 Picker("Language", selection: $language) {
                     ForEach(Self.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
+                Picker("Translate into", selection: $translateTo) {
+                    Text("Don't translate").tag("")
+                    ForEach(Self.translationLanguages, id: \.self) { Text($0).tag($0) }
+                }
             } header: {
                 Text("Language")
             } footer: {
-                Text("Used by WhisperKit. Parakeet v3 detects its 25 European languages by itself; Parakeet v2 is English only.")
+                Text("Language is used by WhisperKit; Parakeet v3 detects its 25 European languages by itself, Parakeet v2 is English only. Translation goes through the LLM from the Read Aloud settings, so it needs that model to be reachable; modes can choose their own target.")
                     .font(.caption).foregroundColor(.secondary)
             }
 
@@ -162,6 +170,14 @@ private struct ModeEditor: View {
                     TextEditor(text: $mode.instructions).font(.body).frame(minHeight: 90)
                 }
                 Toggle("Use only these instructions (replace the default cleanup rules)", isOn: $mode.overrideDefault)
+                Picker("Translate into", selection: Binding(
+                    get: { mode.translateTo ?? "\u{0}" },
+                    set: { mode.translateTo = $0 == "\u{0}" ? nil : $0 }
+                )) {
+                    Text("Use global setting").tag("\u{0}")
+                    Text("Don't translate").tag("")
+                    ForEach(DictationSettingsView.translationLanguages, id: \.self) { Text($0).tag($0) }
+                }
                 Picker("Press Return after pasting", selection: $mode.autoEnter) {
                     Text("Use global setting").tag(AutoEnter.inherit)
                     Text("Always").tag(AutoEnter.on)

@@ -195,11 +195,14 @@ extension AppDelegate {
         )
         if let mode { print("Dictation mode: \(mode.name) (app=\(destinationApp?.bundleIdentifier ?? "-"), host=\(targetHost ?? "-"))") }
 
-        // A matching mode always rewrites; otherwise the old opt-in cleanup for long recordings.
-        if mode != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
-            refineAndDeliver(dictation, system: DictationPrompt.system(
+        let translateTo = DictationPrompt.translationTarget(
+            mode: mode, global: UserDefaults.standard.string(forKey: Self.translateToKey) ?? "")
+        // A matching mode or a translation always goes through the LLM; otherwise the old opt-in
+        // cleanup for long recordings.
+        if mode != nil || translateTo != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
+            refineAndDeliver(dictation, translating: translateTo, system: DictationPrompt.system(
                 mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
-                vocabulary: PersonalDictionary.vocabulary(dictionary)
+                vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo
             ))
         } else {
             deliver(dictation, finalText: spoken)
@@ -207,6 +210,7 @@ extension AppDelegate {
     }
 
     static let backtrackKey = "dictation.backtrack"
+    static let translateToKey = "dictation.translateTo"
 
     /// Everything about one finished dictation that delivery and history need.
     struct Dictation {
@@ -239,11 +243,17 @@ extension AppDelegate {
 
     // MARK: - Prompt Refinement
 
-    private func refineAndDeliver(_ d: Dictation, system: String) {
+    private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, system: String) {
         audioOverlay?.show(state: .refining)
         Task {
-            let final = await refined(d.spoken, system: system) ?? d.spoken
-            await MainActor.run { self.deliver(d, finalText: final) }
+            let result = await refined(d.spoken, system: system)
+            await MainActor.run {
+                if result == nil, let language {
+                    AppNotifier.notify(title: "Couldn't translate into \(language)",
+                                       body: "The LLM didn't answer, so the original text was pasted. Check the model in Read Aloud settings.")
+                }
+                self.deliver(d, finalText: result ?? d.spoken)
+            }
         }
     }
 

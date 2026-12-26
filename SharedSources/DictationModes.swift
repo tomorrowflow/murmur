@@ -25,11 +25,16 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
     public var domains: [String]
     public var autoEnter: AutoEnter
     public var enabled: Bool
+    /// Language to translate this mode's dictations into (English name). nil follows the global
+    /// setting; "" means never translate in this mode.
+    public var translateTo: String?
 
     public init(
         id: UUID = UUID(), name: String, instructions: String, overrideDefault: Bool = false,
-        bundleIDs: [String] = [], domains: [String] = [], autoEnter: AutoEnter = .inherit, enabled: Bool = true
+        bundleIDs: [String] = [], domains: [String] = [], autoEnter: AutoEnter = .inherit, enabled: Bool = true,
+        translateTo: String? = nil
     ) {
+        self.translateTo = translateTo
         self.id = id
         self.name = name
         self.instructions = instructions
@@ -143,7 +148,14 @@ public enum DictationPrompt {
     - Preserve all technical terms, file paths, function names, and code references exactly.
     """
 
-    public static func system(mode: DictationMode?, userInstructions: String, aboutMe: String, vocabulary: [String] = []) -> String {
+    /// The language to translate into, if any: the mode's choice wins over the global one.
+    public static func translationTarget(mode: DictationMode?, global: String) -> String? {
+        let target = (mode?.translateTo ?? global).trimmingCharacters(in: .whitespaces)
+        return target.isEmpty ? nil : target
+    }
+
+    public static func system(mode: DictationMode?, userInstructions: String, aboutMe: String, vocabulary: [String] = [],
+                              translateTo: String? = nil) -> String {
         var parts = [injectionGuard]
         if mode?.overrideDefault != true { parts.append(defaultRules) }
         let user = userInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,6 +168,10 @@ public enum DictationPrompt {
         let about = aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
         if !about.isEmpty {
             parts.append("Background about the speaker, only for spelling names and terms correctly:\n\(about)")
+        }
+        if let translateTo {
+            parts.append("Finally, translate the cleaned text into \(translateTo). This overrides \"keep the speaker's own words\": " +
+                         "output only the \(translateTo) translation, keeping names, code and technical terms as they are.")
         }
         if !vocabulary.isEmpty {
             parts.append("Spell these names and terms exactly as written: \(vocabulary.joined(separator: ", "))")

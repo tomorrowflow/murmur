@@ -95,4 +95,26 @@ final class DictationStatsTests: XCTestCase {
     func testWordCount() {
         XCTAssertEqual(DictationStats.wordCount("  hello   world\nagain "), 3)
     }
+
+    func testTranslationTargetModeWinsOverGlobal() {
+        var mode = DictationMode(name: "Chat", instructions: "")
+        XCTAssertNil(DictationPrompt.translationTarget(mode: nil, global: ""))
+        XCTAssertEqual(DictationPrompt.translationTarget(mode: nil, global: "English"), "English")
+        XCTAssertEqual(DictationPrompt.translationTarget(mode: mode, global: "English"), "English")   // follows global
+        mode.translateTo = ""
+        XCTAssertNil(DictationPrompt.translationTarget(mode: mode, global: "English"))               // never in this mode
+        mode.translateTo = "German"
+        XCTAssertEqual(DictationPrompt.translationTarget(mode: mode, global: ""), "German")
+    }
+
+    func testOldSavedModesDecodeWithoutTranslation() throws {
+        let old = #"[{"id":"6F1C1E0B-2C38-4C2E-9D5E-4C8D2C9F0A11","name":"Notes","instructions":"x","overrideDefault":false,"bundleIDs":[],"domains":[],"autoEnter":"inherit","enabled":true}]"#
+        let modes = try JSONDecoder().decode([DictationMode].self, from: Data(old.utf8))
+        XCTAssertNil(modes[0].translateTo)
+    }
+
+    func testTranslationInstructionIsInThePrompt() {
+        XCTAssertTrue(DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "", translateTo: "English").contains("translate the cleaned text into English"))
+        XCTAssertFalse(DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "").contains("translate"))
+    }
 }

@@ -13,6 +13,12 @@ protocol AudioTranscriptionManagerDelegate: AnyObject {
     func transcriptionDidFail(error: String)
     func recordingWasCancelled()
     func recordingWasSkippedDueToSilence()
+    /// The live preview's latest partial transcript while recording.
+    func liveTranscriptDidUpdate(_ text: String)
+}
+
+extension AudioTranscriptionManagerDelegate {
+    func liveTranscriptDidUpdate(_ text: String) {}
 }
 
 class AudioTranscriptionManager {
@@ -75,6 +81,7 @@ class AudioTranscriptionManager {
         recorder.onLevel = { [weak self] db in
             self?.delegate?.audioLevelDidUpdate(db: db)
         }
+        recorder.onSamples = { LiveTranscriber.shared.feed($0) }
         recorder.onBufferLimit = { [weak self] in
             print("⚠️ Audio buffer limit reached. Auto-stopping recording.")
             self?.stopRecording()
@@ -93,6 +100,7 @@ class AudioTranscriptionManager {
         MediaRemoteController.shared.resumeIfWePaused()
         removeEscapeKeyMonitor()
         releaseSleepAssertion()
+        endLivePreview()
         delegate?.transcriptionDidFail(error: reason)
     }
 
@@ -159,6 +167,9 @@ class AudioTranscriptionManager {
         }
 
         holdSleepAssertion()
+        Task { @MainActor [weak self] in
+            LiveTranscriber.shared.begin { text in self?.delegate?.liveTranscriptDidUpdate(text) }
+        }
         let limit = maxBufferSamples
         let mode = AudioDuckMode.current
         if mode.ducksRecording {
@@ -179,6 +190,10 @@ class AudioTranscriptionManager {
         }
     }
 
+    private func endLivePreview() {
+        Task { @MainActor in LiveTranscriber.shared.end() }
+    }
+
     private func removeEscapeKeyMonitor() {
         if let monitor = escapeKeyMonitor {
             NSEvent.removeMonitor(monitor)
@@ -191,6 +206,7 @@ class AudioTranscriptionManager {
         // any start still in flight, so releasing the key mid-warm-up still stops cleanly.
         removeEscapeKeyMonitor()
         releaseSleepAssertion()
+        endLivePreview()
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
 
@@ -214,6 +230,7 @@ class AudioTranscriptionManager {
         MediaRemoteController.shared.resumeIfWePaused()
         removeEscapeKeyMonitor()
         releaseSleepAssertion()
+        endLivePreview()
         recorder.cancel()
 
         print(asSilence ? "Recording cancelled \u{2014} silence timeout" : "Recording cancelled")

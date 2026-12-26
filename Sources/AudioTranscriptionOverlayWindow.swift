@@ -18,6 +18,8 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var state: AudioTranscriptionOverlayState = .hidden
     @Published var errorText: String = ""
     @Published var elapsedSeconds: Int = 0
+    /// Live preview text while recording; empty when the preview is off.
+    @Published var liveText: String = ""
     /// Set once per session. The level callback fires ~20 times a second and
     /// used to re-assign the three target properties every time whenever the
     /// icon happened to be nil (the plain hotkey path never sets one), firing
@@ -64,6 +66,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
         if state == .listening {
             errorText = ""
             if !wasListening {
+                liveText = ""
                 startRecordingTimer()
             }
         } else if state == .connecting {
@@ -191,7 +194,8 @@ struct AudioTranscriptionOverlayView: View {
                         .foregroundColor(.primary.opacity(0.8))
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, viewModel.liveText.isEmpty ? 12 : 6)
+                liveTextView
 
             case .transcribing:
                 HStack(spacing: 8) {
@@ -202,7 +206,8 @@ struct AudioTranscriptionOverlayView: View {
                         .foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, viewModel.liveText.isEmpty ? 12 : 6)
+                liveTextView
 
             case .refining:
                 HStack(spacing: 8) {
@@ -254,6 +259,29 @@ struct AudioTranscriptionOverlayView: View {
         }
         .frame(width: 300)
         .glassBackground()
+    }
+
+    /// The newest words stay visible: long text is cut from the front.
+    @ViewBuilder
+    private var liveTextView: some View {
+        if !viewModel.liveText.isEmpty {
+            Text(Self.tail(of: viewModel.liveText))
+                .font(.system(size: 12))
+                .foregroundColor(viewModel.state == .listening ? .primary.opacity(0.85) : .secondary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+        }
+    }
+
+    /// About three overlay lines' worth of the newest words. SwiftUI's head truncation only trims
+    /// the last line of multi-line text, which would cut out the middle instead.
+    static func tail(of text: String, limit: Int = 130) -> String {
+        guard text.count > limit else { return text }
+        let cut = text.suffix(limit)
+        let start = cut.firstIndex(of: " ").map { cut.index(after: $0) } ?? cut.startIndex
+        return "…" + cut[start...]
     }
 
     @ViewBuilder

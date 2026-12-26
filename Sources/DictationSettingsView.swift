@@ -45,6 +45,8 @@ struct DictationSettingsView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
 
+            LivePreviewSection()
+
             Section {
                 labeledEditor("Instructions for every dictation", text: $userInstructions,
                               placeholder: "e.g. Use British English. Write numbers as digits.")
@@ -226,5 +228,47 @@ private struct ModeEditor: View {
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         for url in panel.urls { add(Bundle(url: url)?.bundleIdentifier) }
+    }
+}
+
+/// Live text in the recording overlay, from Nemotron-560 streaming. The paste still uses the normal transcription.
+struct LivePreviewSection: View {
+    @AppStorage(LiveTranscriber.enabledKey) private var enabled = false
+    @ObservedObject private var live = LiveTranscriber.shared
+
+    var body: some View {
+        Section {
+            Toggle("Show live text while recording", isOn: $enabled)
+                .onChange(of: enabled) { on in
+                    if on { Task { await live.prepare() } } else { live.unload() }
+                }
+            if enabled { status }
+        } header: {
+            Text("Live Preview")
+        } footer: {
+            Text("Shows your words in the recording overlay as you speak, using the Nemotron streaming model (about 600 MB download, kept in memory while this is on). What gets pasted still comes from your chosen transcription model.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch live.state {
+        case .ready:
+            Label("Ready", systemImage: "checkmark.circle").foregroundColor(.secondary)
+        case .loading:
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(live.isDownloaded ? "Loading the model…" : "Downloading the model (about 600 MB)…")
+                    .foregroundColor(.secondary)
+            }
+        case .failed(let message):
+            HStack {
+                Text(message).font(.caption).foregroundColor(.red)
+                Spacer()
+                Button("Try Again") { Task { await live.prepare() } }
+            }
+        case .notDownloaded:
+            Button("Load Model") { Task { await live.prepare() } }
+        }
     }
 }

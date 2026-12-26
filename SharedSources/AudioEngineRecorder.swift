@@ -46,6 +46,8 @@ public final class AudioEngineRecorder {
     public var onMicReady: (() -> Void)?
     /// Per-buffer input level in dBFS.
     public var onLevel: ((Float) -> Void)?
+    /// Each chunk of resampled samples as it arrives, on the audio thread. Used for live preview.
+    public var onSamples: (([Float]) -> Void)?
     /// The buffer grew past `maxBufferSamples`. The owner decides what to do (normally stop).
     public var onBufferLimit: (() -> Void)?
     /// The engine refused to start. The session is already torn down.
@@ -313,6 +315,7 @@ public final class AudioEngineRecorder {
                 let samples = resampler?.resample(buffer)
                     ?? Array(UnsafeBufferPointer(start: channelData, count: frameLength))
 
+                self.onSamples?(samples)
                 self.bufferQueue.async {
                     self.audioBuffer.append(contentsOf: samples)
                     if self.audioBuffer.count > self.activeMaxBufferSamples && !self.autoStopRequested {

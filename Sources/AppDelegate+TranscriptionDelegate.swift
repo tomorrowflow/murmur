@@ -79,6 +79,10 @@ extension AppDelegate {
         }
     }
 
+    func liveTranscriptDidUpdate(_ text: String) {
+        audioOverlay?.viewModel.liveText = text
+    }
+
     func transcriptionDidStart() {
         startTranscriptionIndicator()
         if !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive {

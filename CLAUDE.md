@@ -69,6 +69,7 @@ Unit tests live in `tests/SharedModelsTests/` (XCTest, target `SharedModelsTests
 | Cmd+Opt+A | Show transcription history |
 | Cmd+Opt+V | Paste last transcription at cursor |
 | Cmd+Opt+D | Toggle draft editing mode (TextMate integration) |
+| Cmd+Opt+E | Command mode: hold (or tap to start/stop), speak an instruction for the selected text |
 
 ### NeuTTS (Read Aloud voice option)
 

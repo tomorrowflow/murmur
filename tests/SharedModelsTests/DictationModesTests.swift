@@ -117,4 +117,11 @@ final class DictationStatsTests: XCTestCase {
         XCTAssertTrue(DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "", translateTo: "English").contains("translate the cleaned text into English"))
         XCTAssertFalse(DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "").contains("translate"))
     }
+
+    func testCommandPromptWrapsSelectionAndInstruction() {
+        let u = CommandPrompt.user(instruction: "make it shorter", selection: "A long sentence.")
+        XCTAssertTrue(u.contains("<instruction>\nmake it shorter\n</instruction>"))
+        XCTAssertTrue(u.contains("<selected_text>\nA long sentence.\n</selected_text>"))
+        XCTAssertTrue(CommandPrompt.user(instruction: "write a haiku", selection: nil).contains("no selected text"))
+    }
 }

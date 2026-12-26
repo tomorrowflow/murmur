@@ -102,6 +102,11 @@ extension AppDelegate {
             TranscriptionHistory.shared.addEntry(text)
         }
 
+        if commandSession != nil {
+            handleCommand(instruction: text)
+            return
+        }
+
         // Route to draft editing interrupt if active
         if draftEditInterruptActive {
             draftEditInterruptActive = false
@@ -307,6 +312,7 @@ extension AppDelegate {
 
 
     func transcriptionDidFail(error: String) {
+        endCommandSession()
         let wasPodcastInterrupt = podcastInterruptActive
         let wasReadAloudInterrupt = readAloudInterruptActive
         let wasDraftEditInterrupt = draftEditInterruptActive
@@ -345,6 +351,7 @@ extension AppDelegate {
     }
 
     func recordingWasCancelled() {
+        endCommandSession()
         if draftEditInterruptActive {
             draftEditInterruptActive = false
             draftEditingManager?.cancelEditInterrupt()
@@ -390,6 +397,7 @@ extension AppDelegate {
     }
 
     func recordingWasSkippedDueToSilence() {
+        endCommandSession()
         if draftEditInterruptActive {
             draftEditInterruptActive = false
             draftEditingManager?.cancelEditInterrupt()

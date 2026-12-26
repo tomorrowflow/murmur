@@ -28,6 +28,8 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var liveTextHeight: CGFloat = 0
     /// Shown once the user flips Return for this dictation (Option+Return); nil hides the badge.
     @Published var sendsReturn: Bool?
+    /// Recording a command-mode instruction rather than a dictation.
+    @Published var commandMode = false
     /// Set once per session. The level callback fires ~20 times a second and
     /// used to re-assign the three target properties every time whenever the
     /// icon happened to be nil (the plain hotkey path never sets one), firing
@@ -329,7 +331,7 @@ struct AudioTranscriptionOverlayView: View {
                 Circle()
                     .fill(.red)
                     .frame(width: 6, height: 6)
-                Text("Recording")
+                Text(viewModel.commandMode ? "Command" : "Recording")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.secondary)
                 if promptRefinementEnabled {

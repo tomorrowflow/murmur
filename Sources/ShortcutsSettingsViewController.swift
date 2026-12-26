@@ -20,6 +20,7 @@ struct ShortcutsSettingsView: View {
             Form {
                 Section {
                     shortcutRow("Recording (STT)", for: .startRecording)
+                    shortcutRow("Command (edit selected text by voice)", for: .commandMode)
                     shortcutRow("Read Selected Text (TTS)", for: .readSelectedText)
                     shortcutRow("Paste Last Transcription", for: .pasteLastTranscription)
                     shortcutRow("Show History", for: .showHistory)
@@ -183,6 +184,7 @@ struct ShortcutsSettingsView: View {
         KeyboardShortcuts.setShortcut(.init(.o, modifiers: [.command, .option]), for: .openclawRecording)
         KeyboardShortcuts.setShortcut(.init(.p, modifiers: [.command, .option]), for: .podcastToggle)
         KeyboardShortcuts.setShortcut(.init(.d, modifiers: [.command, .option]), for: .draftEditing)
+        KeyboardShortcuts.setShortcut(.init(.e, modifiers: [.command, .option]), for: .commandMode)
         KeyboardShortcuts.setShortcut(.init(.h, modifiers: [.command, .option]), for: .captureCall)
         openClawPTTEnabled = true
         sttPTTEnabled = true

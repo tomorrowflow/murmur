@@ -78,6 +78,8 @@ extension KeyboardShortcuts.Name {
     static let handsFreeLock = Self("handsFreeLock")
     /// Option+Return while holding Right Option: flip whether this dictation presses Return.
     static let returnToggle = Self("returnToggle")
+    /// Command mode: hold (or tap to start/stop), speak an instruction for the selected text.
+    static let commandMode = Self("commandMode")
 }
 
 /// A single physical modifier-key event. The global and local event monitors can each deliver
@@ -181,6 +183,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var returnToggleRegistered = false
     /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
     var sttReturnOverride: Bool?
+    /// Command mode in progress: where the result goes and what it edits.
+    var commandSession: CommandSession?
+    /// When the command hotkey went down; a quick tap starts hands-free, a hold stops on release.
+    var commandKeyDownAt: TimeInterval?
     // Auto-record silence handling: when recording starts right after a Claude
     // recap (not when user triggered PTT manually), auto-cancel if the user
     // never speaks. Prevents the queue from stalling on an unanswered recap.
@@ -337,6 +343,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 
         setupHandsFreeLockShortcut()
         setupReturnToggleShortcut()
+        setupCommandModeShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in
             self?.showTranscriptionHistory()

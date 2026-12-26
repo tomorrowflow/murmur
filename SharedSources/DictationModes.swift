@@ -143,7 +143,7 @@ public enum DictationPrompt {
     - Preserve all technical terms, file paths, function names, and code references exactly.
     """
 
-    public static func system(mode: DictationMode?, userInstructions: String, aboutMe: String) -> String {
+    public static func system(mode: DictationMode?, userInstructions: String, aboutMe: String, vocabulary: [String] = []) -> String {
         var parts = [injectionGuard]
         if mode?.overrideDefault != true { parts.append(defaultRules) }
         let user = userInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,6 +156,9 @@ public enum DictationPrompt {
         let about = aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
         if !about.isEmpty {
             parts.append("Background about the speaker, only for spelling names and terms correctly:\n\(about)")
+        }
+        if !vocabulary.isEmpty {
+            parts.append("Spell these names and terms exactly as written: \(vocabulary.joined(separator: ", "))")
         }
         return parts.joined(separator: "\n\n")
     }

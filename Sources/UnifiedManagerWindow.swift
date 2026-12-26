@@ -12,6 +12,7 @@ enum ManagerTab: Int {
     case claude = 7
     case dictation = 8
     case stats = 9
+    case dictionary = 10
 }
 
 class UnifiedManagerWindow: NSWindowController {
@@ -118,6 +119,12 @@ class UnifiedManagerWindow: NSWindowController {
         statsTab.label = "Stats"
         statsTab.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Stats")
         tabViewController.addTabViewItem(statsTab)
+
+        // Dictionary Tab: words, snippets, learned suggestions
+        let dictionaryTab = NSTabViewItem(viewController: NSHostingController(rootView: DictionarySettingsView()))
+        dictionaryTab.label = "Dictionary"
+        dictionaryTab.image = NSImage(systemSymbolName: "character.book.closed", accessibilityDescription: "Dictionary")
+        tabViewController.addTabViewItem(dictionaryTab)
 
         window?.contentViewController = tabViewController
     }

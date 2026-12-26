@@ -396,12 +396,14 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         let entry = entries[row]
         let store = DictationModeStore.shared
         let mode = request.flatMap { r in store.modes.first { $0.id == r.modeID } }
-        let source = Backtrack.apply(entry.rawText ?? entry.text)
-        let system = DictationPrompt.system(mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe)
+        let source = PersonalDictionary.applyWords(Backtrack.apply(entry.rawText ?? entry.text), entries: PersonalDictionaryStore.shared.entries)
+        let dictionary = PersonalDictionaryStore.shared.entries
+        let system = DictationPrompt.system(mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
+                                            vocabulary: PersonalDictionary.vocabulary(dictionary))
         Task { @MainActor in
             do {
                 let output = try await LLMClient().chat(system: system, user: DictationPrompt.user(transcript: source))
-                let result = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = PersonalDictionary.applySnippets(output.trimmingCharacters(in: .whitespacesAndNewlines), entries: dictionary)
                 guard !result.isEmpty else { throw CocoaError(.featureUnsupported) }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(result, forType: .string)

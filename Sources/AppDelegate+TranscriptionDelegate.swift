@@ -170,7 +170,9 @@ extension AppDelegate {
         sttHasCapturedVoice = false
 
         // "Scratch that" drops the sentence before it, without needing the LLM.
-        let spoken = UserDefaults.standard.object(forKey: Self.backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
+        let dictionary = PersonalDictionaryStore.shared.entries
+        let backtracked = UserDefaults.standard.object(forKey: Self.backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
+        let spoken = PersonalDictionary.applyWords(backtracked, entries: dictionary)
         if spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !text.isEmpty {
             print("Dictation: everything was taken back with \"scratch that\" — nothing to paste")
             drainRecapQueueIfIdle()
@@ -196,7 +198,8 @@ extension AppDelegate {
         // A matching mode always rewrites; otherwise the old opt-in cleanup for long recordings.
         if mode != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
             refineAndDeliver(dictation, system: DictationPrompt.system(
-                mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe
+                mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
+                vocabulary: PersonalDictionary.vocabulary(dictionary)
             ))
         } else {
             deliver(dictation, finalText: spoken)
@@ -219,10 +222,14 @@ extension AppDelegate {
         let sendReturn: Bool
     }
 
-    private func deliver(_ d: Dictation, finalText: String) {
+    private func deliver(_ d: Dictation, finalText cleaned: String) {
+        // Snippets last, so the cleanup can't reword the inserted text.
+        let finalText = PersonalDictionary.applySnippets(cleaned, entries: PersonalDictionaryStore.shared.entries)
         audioOverlay?.dismiss()
         pasteTextIntoApp(finalText, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
         showTranscriptionNotification(finalText)
+        // A sent message is gone from the field; only unsent text can be corrected and learned from.
+        if !d.sendReturn { CorrectionWatcher.watch(pasted: finalText, in: d.targetApp ?? d.destinationApp) }
         TranscriptionHistory.shared.addDictationEntry(
             text: finalText, rawText: d.raw, app: d.destinationApp,
             durationSeconds: d.durationSeconds, modeName: d.mode?.name

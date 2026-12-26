@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import Combine
 
 // MARK: - Overlay State
 
@@ -19,7 +20,12 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var errorText: String = ""
     @Published var elapsedSeconds: Int = 0
     /// Live preview text while recording; empty when the preview is off.
-    @Published var liveText: String = ""
+    @Published var liveText: String = "" {
+        didSet { if liveText.isEmpty { liveTextHeight = 0 } }
+    }
+    /// Tallest the live text has been this dictation; it doesn't shrink, so the overlay doesn't bob
+    /// when the shown text jumps to the start of a newer sentence.
+    @Published var liveTextHeight: CGFloat = 0
     /// Set once per session. The level callback fires ~20 times a second and
     /// used to re-assign the three target properties every time whenever the
     /// icon happened to be nil (the plain hotkey path never sets one), firing
@@ -268,18 +274,35 @@ struct AudioTranscriptionOverlayView: View {
             Text(Self.tail(of: viewModel.liveText))
                 .font(.system(size: 12))
                 .foregroundColor(viewModel.state == .listening ? .primary.opacity(0.85) : .secondary)
-                .lineLimit(3)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.height, initial: true) { _, h in
+                        if h > viewModel.liveTextHeight { viewModel.liveTextHeight = h }
+                    }
+                })
+                .frame(minHeight: viewModel.liveTextHeight, alignment: .topLeading)
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
         }
     }
 
-    /// About three overlay lines' worth of the newest words. SwiftUI's head truncation only trims
-    /// the last line of multi-line text, which would cut out the middle instead.
-    static func tail(of text: String, limit: Int = 130) -> String {
+    /// About six overlay lines of the newest words, starting at a sentence when one begins early
+    /// enough, else at a word with "…". (SwiftUI's head truncation only trims the last line.)
+    static func tail(of text: String, limit: Int = 260) -> String {
         guard text.count > limit else { return text }
         let cut = text.suffix(limit)
+        var i = cut.startIndex
+        while let end = cut[i...].firstIndex(where: { ".?!".contains($0) }) {
+            let next = cut.index(after: end)
+            guard next < cut.endIndex else { break }
+            if cut[next] == " ", cut.distance(from: next, to: cut.endIndex) >= 60 {
+                return String(cut[cut.index(after: next)...])
+            }
+            i = next
+            if cut.distance(from: cut.startIndex, to: i) > limit / 2 { break }
+        }
         let start = cut.firstIndex(of: " ").map { cut.index(after: $0) } ?? cut.startIndex
         return "…" + cut[start...]
     }
@@ -324,6 +347,8 @@ struct AudioTranscriptionOverlayView: View {
 class AudioTranscriptionOverlayWindow {
     private var panel: NSPanel?
     private var panelResizeObserver: NSObjectProtocol?
+    private var hostingView: NSHostingView<AudioTranscriptionOverlayView>?
+    private var contentObserver: AnyCancellable?
     let viewModel = AudioTranscriptionOverlayViewModel()
 
     init() {
@@ -372,10 +397,25 @@ class AudioTranscriptionOverlayWindow {
         let panel = createGlassPanel(width: 300, height: 100)
         panel.contentView = hostingView
         self.panel = panel
+        self.hostingView = hostingView
+        // A borderless panel doesn't follow SwiftUI's size by itself: fit it after every change,
+        // so live text grows the overlay line by line instead of being squeezed into one line.
+        contentObserver = viewModel.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.fitPanelToContent() }
         panel.positionTopCentered()
         panelResizeObserver = observePanelResize(panel) { [weak self] in
             self?.panel?.positionTopCentered()
         }
+    }
+
+    private func fitPanelToContent() {
+        guard let panel, let hostingView else { return }
+        hostingView.layoutSubtreeIfNeeded()
+        let size = hostingView.fittingSize
+        guard size.height > 0, abs(size.height - panel.frame.height) > 0.5 || abs(size.width - panel.frame.width) > 0.5 else { return }
+        panel.setContentSize(size)
+        panel.positionTopCentered()
     }
 
     private func repositionPanel() {

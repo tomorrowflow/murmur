@@ -7,10 +7,12 @@ import SharedModels
 // How much of this Mac's own playback reaches the mic. Plays a speech clip from another process
 // (standing in for a movie) and records the mic meanwhile; transcribe the result to see what leaks:
 //
-//   swift run TestMicBleed <mode> <playback.wav> <out.wav> [seconds]
+//   swift run TestMicBleed <mode> <playback.wav | -> <out.wav> [seconds]
+//   ("-" plays nothing: measure whatever is already playing, e.g. a movie in Safari)
 //   swift run TestStreamingDictation <out.wav> --engines offline
 //
-// modes: plain (current volume), duck=<0...1> (system volume during the take), mute,
+// modes: plain (current volume), duck=<0...1> (system volume during the take), mute (the output's
+//        mute switch, as AudioDucker uses),
 //        vpio (Apple voice processing / echo cancellation, least ducking of other audio)
 //
 // Findings (Dec 2026, MacBook Pro speakers at 69%): at 8%, 3% and 1% volume Parakeet still
@@ -51,16 +53,26 @@ input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { buf, _ in
 }
 let saved = volume()
 if mode.hasPrefix("duck=") { _ = volume(Float32(mode.dropFirst(5))!) }
-if mode == "mute" { _ = volume(0) }
+func mute(_ on: Bool) {
+    var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+    var v: UInt32 = on ? 1 : 0
+    AudioObjectSetPropertyData(outputDevice(), &a, 0, nil, UInt32(MemoryLayout<UInt32>.size), &v)
+}
+if mode == "mute" { mute(true) }
 try engine.start()
 Thread.sleep(forTimeInterval: 0.5)
-let player = Process()
-player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-player.arguments = ["-t", String(seconds), playback]
 let volDuring = volume()
-try player.run()
-player.waitUntilExit()
+if playback == "-" {
+    Thread.sleep(forTimeInterval: seconds)
+} else {
+    let player = Process()
+    player.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+    player.arguments = ["-t", String(seconds), playback]
+    try player.run()
+    player.waitUntilExit()
+}
 engine.stop()
+if mode == "mute" { mute(false) }
 _ = volume(saved)
 lock.lock(); let clip = samples; lock.unlock()
 let rms = sqrt(clip.reduce(0) { $0 + $1 * $1 } / Float(max(clip.count, 1)))

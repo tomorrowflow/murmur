@@ -279,6 +279,15 @@ class AudioTranscriptionManager {
             return
         }
 
+        // Long pauses and leading/trailing silence go before transcription: less to transcribe,
+        // fewer words made up from quiet stretches. History keeps the full recording length.
+        recordedSeconds = durationSeconds
+        let samples = UserDefaults.standard.object(forKey: Self.trimSilenceKey) as? Bool ?? true
+            ? SilenceTrimmer.trim(samples, sampleRate: sampleRate) : samples
+        if samples.count < Int(durationSeconds * sampleRate) {
+            print(String(format: "Silence trimmed: %.1fs → %.1fs", durationSeconds, Double(samples.count) / sampleRate))
+        }
+
         // Start transcription
         delegate?.transcriptionDidStart()
         isTranscribing = true
@@ -429,11 +438,15 @@ class AudioTranscriptionManager {
     }
 
     @MainActor
+    static let trimSilenceKey = "stt.trimSilence"
+    /// Length of the recording as captured, before silence trimming.
+    private var recordedSeconds: Double = 0
+
     private func finishTranscription(_ rawText: String, durationSeconds: Double) {
         let transcription = TextReplacements.shared.processText(rawText)
         print("Transcription: \"\(transcription)\"")
         // The delegate writes history once it knows the final (possibly refined) text.
-        delegate?.transcriptionDidComplete(text: transcription, audioDurationSeconds: durationSeconds)
+        delegate?.transcriptionDidComplete(text: transcription, audioDurationSeconds: max(durationSeconds, recordedSeconds))
     }
 
 }

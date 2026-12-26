@@ -9,6 +9,7 @@ struct DictationSettingsView: View {
     @AppStorage("ptt.spaceToHandsFree") private var spaceToHandsFree = true
     @AppStorage("stt.leaveOnClipboard") private var leaveOnClipboard = false
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
+    @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
     @AppStorage(DictationModeStore.instructionsKey) private var userInstructions = ""
     @AppStorage(DictationModeStore.aboutMeKey) private var aboutMe = ""
     @ObservedObject private var store = DictationModeStore.shared
@@ -40,6 +41,7 @@ struct DictationSettingsView: View {
                 Toggle("Press Space while holding Right Option to go hands-free", isOn: $spaceToHandsFree)
                 Toggle("Leave the transcript on the clipboard after pasting", isOn: $leaveOnClipboard)
                 Toggle("Say \u{201C}scratch that\u{201D} to drop the sentence before it", isOn: $backtrack)
+                Toggle("Skip long pauses before transcribing", isOn: $trimSilence)
             } header: {
                 Text("Recording")
             } footer: {

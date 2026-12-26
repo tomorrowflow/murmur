@@ -8,7 +8,7 @@ import SharedModels
 // appears, how often it updates, how long the final text takes after the last
 // audio, and the word error rate.
 //
-//   swift run TestStreamingDictation <audio> [--ref reference.txt] [--engines offline,sliding,eou160,eou320,eou1280,nemotron560,nemotron1120] [--v3] [--fast] [--quiet]
+//   swift run TestStreamingDictation <audio> [--ref reference.txt] [--engines offline,sliding,eou160,eou320,eou1280,nemotron560,nemotron1120] [--v3] [--fast] [--quiet] [--trim]
 //
 // Without --ref, the offline Parakeet result is the reference, so WER then
 // measures how far streaming drifts from what Murmur pastes today.
@@ -20,11 +20,12 @@ struct Options {
     var version: AsrModelVersion = .v2
     var realtime = true
     var quiet = false
+    var trim = false
 
     static func parse() -> Options {
         var args = Array(CommandLine.arguments.dropFirst())
         guard let first = args.first, !first.hasPrefix("--") else {
-            print("usage: TestStreamingDictation <audio> [--ref file.txt] [--engines a,b] [--v3] [--fast] [--quiet]")
+            print("usage: TestStreamingDictation <audio> [--ref file.txt] [--engines a,b] [--v3] [--fast] [--quiet] [--trim]")
             exit(2)
         }
         args.removeFirst()
@@ -37,6 +38,7 @@ struct Options {
             case "--v3": o.version = .v3
             case "--fast": o.realtime = false
             case "--quiet": o.quiet = true
+            case "--trim": o.trim = true
             default: print("unknown option \(a)"); exit(2)
             }
         }
@@ -188,9 +190,14 @@ let streamingVariants: [String: StreamingModelVariant] = [
 struct TestStreamingDictation {
     static func main() async {
         let o = Options.parse()
-        let samples: [Float]
+        var samples: [Float]
         do { samples = try TranscriptionPipeline.loadMono16k(url: o.audio) } catch {
             print("Couldn't read \(o.audio.path): \(error)"); exit(1)
+        }
+        if o.trim {
+            let before = Double(samples.count) / sampleRate
+            samples = SilenceTrimmer.trim(samples, sampleRate: sampleRate)
+            print(String(format: "Silence trimmed: %.1fs → %.1fs", before, Double(samples.count) / sampleRate))
         }
         let seconds = Double(samples.count) / sampleRate
         print(String(format: "Audio: %@ (%.1fs) · Parakeet %@ · %@", o.audio.lastPathComponent, seconds,

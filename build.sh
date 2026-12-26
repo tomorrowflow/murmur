@@ -60,13 +60,16 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-BUILD_DIR="$SCRIPT_DIR/.build/arm64-apple-macosx/${BUILD_CONFIG}"
 APP_BUNDLE="$SCRIPT_DIR/build/${APP_NAME}.app"
 INSTALLED_APP="${INSTALL_DIR%/}/${APP_NAME}.app"
 INSTALLED_BINARY="$INSTALLED_APP/Contents/MacOS/${SCHEME}"
 
 echo "🔨 Building ${APP_NAME} (${BUILD_CONFIG})..."
 swift build -c "$BUILD_CONFIG" -Xswiftc -swift-version -Xswiftc 5
+# Ask SwiftPM where it put the products. Newer toolchains write to .build/out/Products/<Config>;
+# the old hard-coded .build/arm64-apple-macosx/<config> silently kept a stale binary from an earlier toolchain.
+BUILD_DIR="$(swift build -c "$BUILD_CONFIG" -Xswiftc -swift-version -Xswiftc 5 --show-bin-path)"
+echo "📂 Products: $BUILD_DIR"
 
 echo "📦 Creating app bundle..."
 rm -rf "$APP_BUNDLE"

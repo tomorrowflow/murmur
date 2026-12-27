@@ -6,17 +6,9 @@
 # (single tap) or Cmd+Opt+C stops the follow-up recording; the transcription
 # pastes back into the terminal where Claude Code ran.
 #
-# Install:
-#   mkdir -p ~/.claude/hooks
-#   cp scripts/claude-code/recap.sh ~/.claude/hooks/recap.sh
-#   chmod +x ~/.claude/hooks/recap.sh
-#
-# Then add to ~/.claude/settings.json:
-#   "hooks": {
-#     "Stop": [
-#       { "hooks": [{ "type": "command", "command": "~/.claude/hooks/recap.sh" }] }
-#     ]
-#   }
+# Install it from Murmur: Settings → Claude Code → Hooks → Install. That copies
+# this script to ~/.claude/hooks/murmur-recap.sh and adds the Stop hook to
+# ~/.claude/settings.json.
 #
 # Silently exits if Murmur's local HTTP server is unreachable — we deliberately
 # don't fall back to macOS `say`, since it would play over the top of any

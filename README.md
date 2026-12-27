@@ -62,7 +62,7 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 
 - Optional: wire a `PreToolUse` hook so Murmur auto-approves permission prompts instead of stopping to ask "Allow this Bash command? [Yes/No/Yes don't ask again]".
 - Every auto-approval is logged to **History → Approvals** with the tool name and input preview (Bash command, file path, URL, etc.) — so you have a full audit trail of what ran unattended.
-- Enable in **Settings → Claude Code → Tools**. Default off. Toggle it as your trust warrants — unlike `--dangerously-skip-permissions`, you can flip it per-session and still see every tool call afterward.
+- Install the hook and enable it in **Settings → Claude Code**. Default off. Toggle it as your trust warrants — unlike `--dangerously-skip-permissions`, you can flip it per-session and still see every tool call afterward.
 
 ### Remote Claude Code sessions (LAN)
 
@@ -152,27 +152,22 @@ Dev loop: `swift build && swift run Murmur`.
 
 ## Wiring Claude Code
 
-Drop a Stop hook into `~/.claude/settings.json`:
+Open **Settings → Claude Code → Hooks** and click **Install**:
+
+- **Recap hook** copies `scripts/claude-code/recap.sh` to `~/.claude/hooks/murmur-recap.sh` and adds it as a `Stop` hook. The script walks up the process tree so Murmur can bind the recap to the terminal Claude Code is running in, even when that terminal is on another space or behind other apps.
+- **Tool approval hook** adds a `PreToolUse` hook that POSTs straight to Murmur, with no script.
+
+Murmur edits `~/.claude/settings.json` in place, keeps your other settings and hooks, and saves the previous file as `settings.json.murmur-backup`. **Uninstall** removes only Murmur's entries. Restart running Claude Code sessions to pick up the change. When a new Murmur build ships a changed script, the row shows **Update**.
+
+To pause recaps without uninstalling, turn off **Read recaps aloud** (Settings → Claude Code → Recaps) or **Read Claude Code Recaps** in the menu bar. Murmur then ignores the hook. **Reply by voice after the recap** controls whether the mic opens afterwards.
+
+The hooks Murmur writes look like this:
 
 ```json
 {
   "hooks": {
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/recap.sh" }] }
-    ]
-  }
-}
-```
-
-A reference `recap.sh` lives in this repo under `scripts/claude-code/recap.sh`. It walks up the process tree so Murmur can bind the recap to the terminal Claude Code is running in — even when that terminal is on a different space or hidden behind other apps.
-
-To also auto-approve tool permission prompts (optional), add a `PreToolUse` hook that POSTs directly to Murmur — no shell script:
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/recap.sh" }] }
+      { "hooks": [{ "type": "command", "command": "\"/Users/you/.claude/hooks/murmur-recap.sh\"" }] }
     ],
     "PreToolUse": [
       { "hooks": [{ "type": "http", "url": "http://127.0.0.1:7878/api/v1/claude/permission-check", "timeout": 10 }] }

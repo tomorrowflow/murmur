@@ -1,10 +1,12 @@
 import Cocoa
 import SwiftUI
+import SharedModels
 
 /// Posted when the LAN-exposure toggle changes. Observed in main.swift to
 /// restart the HTTP listener on the new bind address.
 extension Notification.Name {
     static let claudeExposeToLanDidChange = Notification.Name("claudeExposeToLanDidChange")
+    static let recapEnabledDidChange = Notification.Name("recapEnabledDidChange")
 }
 
 /// The Claude Code page (recaps, tool approvals) or the Network page (LAN API, hosts); they share one model.
@@ -12,6 +14,7 @@ struct ClaudeSettingsView: View {
     enum Part { case claudeCode, network }
     let part: Part
     @StateObject private var viewModel = ClaudeSettingsViewModel()
+    @ObservedObject private var hooks = ClaudeHookInstaller.shared
 
     var body: some View {
         Form {
@@ -21,6 +24,11 @@ struct ClaudeSettingsView: View {
         .onAppear {
             viewModel.load()
             viewModel.reloadHosts()
+            hooks.refresh()
+        }
+        // The menu bar can switch recaps while this page is open.
+        .onReceive(NotificationCenter.default.publisher(for: .recapEnabledDidChange)) { _ in
+            viewModel.load()
         }
         .onReceive(NotificationCenter.default.publisher(for: ClaudeHostRegistry.didChangeNotification)) { _ in
             viewModel.reloadHosts()
@@ -28,49 +36,52 @@ struct ClaudeSettingsView: View {
     }
 
     @ViewBuilder private var claudeCodeSections: some View {
-                Section("Recaps") {
-                    Toggle(isOn: $viewModel.recapEnabled) {
-                        HStack {
-                            Text("Read Claude recap aloud")
-                                .frame(width: 220, alignment: .leading)
-                            Text(viewModel.recapEnabled ? "Speaks the assistant's final message" : "Hook results are ignored")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                        }
-                    }
+        Section {
+            ClaudeHookRow(
+                hook: .recap, title: "Recap hook",
+                detail: "Sends Claude's last message to Read Aloud when a turn ends.",
+                state: hooks.recap, enabled: hooks.canInstallRecap)
+            ClaudeHookRow(
+                hook: .approvals, title: "Tool approval hook",
+                detail: "Lets Murmur answer Claude Code's permission prompts (see Tools below).",
+                state: hooks.approvals, enabled: true)
+            if let error = hooks.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Hooks")
+        } footer: {
+            Text("Murmur adds its hooks to ~/.claude/settings.json and keeps your other settings. The previous file is saved as settings.json.murmur-backup. Claude Code sessions that are already running pick up the change after a restart.")
+        }
 
-                    HStack(spacing: 8) {
-                        Text("Preprocess")
-                            .frame(width: 120, alignment: .leading)
-                        Picker("", selection: $viewModel.recapPreprocessMode) {
-                            Text("None (raw text)").tag("none")
-                            Text("Regex cleanup").tag("regex")
-                            Text("LLM summary").tag("ollama")
-                        }
-                        .labelsHidden()
-                        .disabled(!viewModel.recapEnabled)
-                    }
+        Section {
+            Toggle("Read recaps aloud", isOn: $viewModel.recapEnabled)
+            Toggle("Reply by voice after the recap", isOn: $viewModel.recapReplyByVoice)
+                .disabled(!viewModel.recapEnabled)
+            Picker("Before reading", selection: $viewModel.recapPreprocessMode) {
+                Text("Read the message as it is").tag("none")
+                Text("Remove code, paths and markdown").tag("regex")
+                Text("Summarize it with the LLM").tag("ollama")
+            }
+            .disabled(!viewModel.recapEnabled)
+        } header: {
+            Text("Recaps")
+        } footer: {
+            Text("Turn recaps off when you don't want them for a while: the hook stays installed and Murmur ignores it. You can also switch them from the menu bar. With \"Reply by voice\", the mic opens after the recap and your answer goes into the terminal Claude Code runs in.")
+        }
 
-                    Text("Cleans up the assistant's final message before it's spoken. Regex strips code blocks, paths, markdown, and PIDs. LLM summary rewrites it for speech using the LLM from Accounts.")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
-
-                Section("Tools") {
-                    Toggle(isOn: $viewModel.autoApproveTools) {
-                        HStack {
-                            Text("Auto-approve tool requests")
-                                .frame(width: 220, alignment: .leading)
-                            Text("Claude Code runs tools without asking")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                        }
-                    }
-
-                    Text("When enabled, the PreToolUse hook auto-approves permission prompts. Every auto-approval is logged in History → Approvals. Requires the hook wired in ~/.claude/settings.json — see README.")
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                }
+        Section {
+            Toggle("Auto-approve tool requests", isOn: $viewModel.autoApproveTools)
+                .disabled(hooks.approvals == .notInstalled)
+        } header: {
+            Text("Tools")
+        } footer: {
+            Text(hooks.approvals == .notInstalled
+                 ? "Install the tool approval hook above to use this."
+                 : "On: Claude Code runs tools without asking, and each approval is logged in History → Approvals. Off: Claude Code asks as usual.")
+        }
     }
 
     @ViewBuilder private var networkSections: some View {
@@ -209,12 +220,58 @@ private struct ApprovedHostRow: View {
     }
 }
 
+// MARK: - Hook row
+
+private struct ClaudeHookRow: View {
+    let hook: ClaudeHooks.Hook
+    let title: String
+    let detail: String
+    let state: ClaudeHookInstaller.State
+    let enabled: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                    status
+                }
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            switch state {
+            case .notInstalled:
+                Button("Install") { ClaudeHookInstaller.shared.install(hook) }.disabled(!enabled)
+            case .outdated:
+                Button("Update") { ClaudeHookInstaller.shared.install(hook) }.disabled(!enabled)
+                Button("Uninstall") { ClaudeHookInstaller.shared.uninstall(hook) }
+            case .installed:
+                Button("Uninstall") { ClaudeHookInstaller.shared.uninstall(hook) }
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch state {
+        case .installed:
+            Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                .font(.system(size: 11))
+        case .outdated:
+            Label("Update available", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange)
+                .font(.system(size: 11))
+        case .notInstalled:
+            Text("Not installed").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - View model
 
 class ClaudeSettingsViewModel: ObservableObject {
     private var isLoading = false
 
     @Published var recapEnabled: Bool = true { didSet { persist(recapEnabled, forKey: "recap.enabled") } }
+    @Published var recapReplyByVoice: Bool = true { didSet { persist(recapReplyByVoice, forKey: "recap.replyByVoice") } }
     @Published var recapPreprocessMode: String = "none" { didSet { persist(recapPreprocessMode, forKey: "recap.preprocessMode") } }
     @Published var autoApproveTools: Bool = false { didSet { persist(autoApproveTools, forKey: "claude.autoApproveTools") } }
     @Published var exposeToLan: Bool = false {
@@ -239,6 +296,7 @@ class ClaudeSettingsViewModel: ObservableObject {
         defer { isLoading = false }
         let defaults = UserDefaults.standard
         recapEnabled = defaults.object(forKey: "recap.enabled") as? Bool ?? true
+        recapReplyByVoice = defaults.object(forKey: "recap.replyByVoice") as? Bool ?? true
         recapPreprocessMode = defaults.string(forKey: "recap.preprocessMode") ?? "none"
         autoApproveTools = defaults.bool(forKey: "claude.autoApproveTools")
         exposeToLan = defaults.bool(forKey: "claude.exposeToLan")

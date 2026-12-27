@@ -231,6 +231,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var callCaptureManager: CallCaptureManager?
     var callCaptureOverlay: CallCaptureOverlayWindow?
     var captureSubmenu: NSMenu?
+    var recapMenuItem: NSMenuItem?
+
+    static var recapsEnabled: Bool { UserDefaults.standard.object(forKey: "recap.enabled") as? Bool ?? true }
+
+    @objc func toggleRecaps() {
+        UserDefaults.standard.set(!Self.recapsEnabled, forKey: "recap.enabled")
+        NotificationCenter.default.post(name: .recapEnabledDidChange, object: nil)
+    }
     // Whether the current/last capture session should transcribe on stop.
     // Set at start time: HTTP uses the request's `transcribe`; hotkey/menu use
     // the `callCapture.autoTranscribe` default.
@@ -298,9 +306,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         captureSubmenu = captureMenu
         menu.addItem(captureItem)
 
+        let recapItem = NSMenuItem(title: "Read Claude Code Recaps", action: #selector(toggleRecaps), keyEquivalent: "")
+        menu.addItem(recapItem)
+        recapMenuItem = recapItem
+
         menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
         self.openClawStatusMenuItem = openClawStatusItem
         self.openClawHintMenuItem = openClawHintItem

@@ -108,6 +108,9 @@ cp "$NEUTTS_DIR/neutts/voices/"*.mtv "$NEUTTS_DIR/neutts/voices/voices.json" "$N
 cp "$NEUTTS_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-LICENSE"
 cp "$NEUTTS_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-THIRD_PARTY_NOTICES.md"
 
+# Claude Code Stop hook, installed from Settings → Claude Code
+cp "$SCRIPT_DIR/scripts/claude-code/recap.sh" "$APP_BUNDLE/Contents/Resources/claude-code-recap.sh"
+
 # Copy SPM resource bundles into Contents/Resources/
 for bundle in "$BUILD_DIR"/*.bundle; do
     if [ -d "$bundle" ]; then

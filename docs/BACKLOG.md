@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard), one Dictionary (config.json imported, Services menu entry) and an LLM model per mode; the rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard), one Dictionary (config.json imported, Services menu entry), an LLM model per mode, and recording from the Mac's microphone while Bluetooth headphones play. Dropped: pasting Nemotron's live text directly. The rest is open.
 
 ## Done: settings rework
 
@@ -34,14 +34,12 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 |---|---|---|
 | Feed dictionary words into Parakeet (FluidAudio CustomVocabulary, CTC keyword spotting) | medium | Fixes misheard names at the source instead of with find-and-replace. Needs an extra model. |
 | A different speech model for each mode (the LLM per mode is done) | medium | Switching means loading a second 450 MB–1.6 GB model, either kept in memory or loaded at the start of each dictation (seconds). Worth it only for a mode in another language, e.g. Whisper for Japanese. |
-| Paste Nemotron's live text directly, skipping Parakeet | small | Only after checking Nemotron's accuracy on real dictations. |
 
 ## Later
 
 | Idea | Size | Why |
 |---|---|---|
 | **Talk over Read Aloud to interrupt it**, including Claude Code recaps and OpenClaw | medium | Today you interrupt by double-tap-and-hold Left Option (or stop with Escape). Talking over playback needs the mic open during playback with echo cancellation (voice processing, tested in TestMicBleed) and voice activity detection, so the speakers' own voice doesn't trigger it. For recaps, an interruption could reply to Claude instead of asking about the text. |
-| Keep headphone audio clear: record from the built-in mic while AirPods play | small | Avoids the Bluetooth profile switch (worse audio, 1–2 s start delay). |
 | Summary and title after a captured call | small | Calls produce a transcript only. |
 | Live transcription for calls | medium | Live text exists for dictation only. |
 | Mouse-button triggers | small | |

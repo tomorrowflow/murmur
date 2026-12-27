@@ -199,6 +199,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         // and shipping that to Claude triggers spurious chat sessions.
         if durationSeconds < 0.60 {
             print("OpenClaw: recording too short (\(String(format: "%.2f", durationSeconds))s)")
+            endProcessing()
             delegate?.openClawRecordingWasCancelled()
             return
         }
@@ -246,8 +247,10 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return
         }
         guard !text.isEmpty else {
+            // Staying silent ends the conversation; it isn't an error.
+            print("OpenClaw: no speech in the recording — closing")
             endProcessing()
-            delegate?.openClawDidFail(error: "Transcription produced no text")
+            delegate?.openClawRecordingWasCancelled()
             return
         }
 

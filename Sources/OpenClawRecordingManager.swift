@@ -602,22 +602,20 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
     }
 
-    /// Synthesize text to WAV data using Kokoro. Returns nil if Kokoro unavailable or fails.
+    /// WAV data in the OpenClaw voice (Settings → OpenClaw), or nil if no engine is ready.
     private func synthesizeSentence(_ text: String) async -> Data? {
-        let ttsManager = await MainActor.run { ModelStateManager.shared.loadedTtsManager }
-        guard let ttsManager = ttsManager else {
-            print("OpenClaw: Kokoro not loaded for: \"\(text.prefix(40))...\"")
-            return nil
-        }
         do {
             print("OpenClaw: synthesizing: \"\(text.prefix(50))...\"")
-            let audioData = try await ttsManager.synthesize(text: text, voiceSpeed: 1.15)
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .openClaw, kokoroSpeed: 1.15) else {
+                print("OpenClaw: no speech engine ready for: \"\(text.prefix(40))...\"")
+                return nil
+            }
             try Task.checkCancellation()
             return audioData
         } catch is CancellationError {
             return nil
         } catch {
-            print("OpenClaw: Kokoro synthesis failed: \(error.localizedDescription)")
+            print("OpenClaw: synthesis failed: \(error.localizedDescription)")
             return nil
         }
     }

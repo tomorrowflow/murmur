@@ -142,6 +142,7 @@ struct DraftEditingSection: View {
 
     var body: some View {
         Section {
+            FeatureVoicePicker(feature: .draftEditing)
             Picker("Editor", selection: $viewModel.draftEditingEditor) {
                 Text("Auto-detect").tag("auto")
                 Text("TextMate").tag("textmate")

@@ -156,7 +156,8 @@ extension AppDelegate {
         startReadAloudWithText(selectedText)
     }
 
-    func startReadAloudWithText(_ text: String, skipTranslation: Bool = false, sourceAppOverride: NSRunningApplication? = nil) {
+    func startReadAloudWithText(_ text: String, skipTranslation: Bool = false, sourceAppOverride: NSRunningApplication? = nil,
+                                feature: SpeakingFeature = .readAloud) {
         debugLog("ReadAloud: starting session with \(text.count) chars")
         NSLog("ReadAloud: starting session with \(text.count) chars")
 
@@ -167,6 +168,7 @@ extension AppDelegate {
 
         let manager = ReadAloudManager()
         manager.delegate = self
+        manager.feature = feature
         readAloudManager = manager
 
         let overlay = ReadAloudOverlayWindow()

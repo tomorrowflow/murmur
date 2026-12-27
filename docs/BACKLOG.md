@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard), one Dictionary (config.json imported, Services menu entry), an LLM model per mode, recording from the Mac's microphone while Bluetooth headphones play, and Parakeet listening for Dictionary words (Settings → Dictionary → Recognition). Dropped: pasting Nemotron's live text directly. The rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard), one Dictionary (config.json imported, Services menu entry), an LLM model per mode, recording from the Mac's microphone while Bluetooth headphones play, Parakeet listening for Dictionary words (Settings → Dictionary → Recognition), and a voice per speaking feature (recaps, OpenClaw, Draft Editing). Dropped: pasting Nemotron's live text directly. The rest is open.
 
 ## Done: settings rework
 
@@ -50,7 +50,6 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 ## NeuTTS loose ends
 
 - No speed setting (Kokoro reads at 1.15×); streaming synthesis not used yet.
-- OpenClaw and Draft Editing still speak with Kokoro.
 - Japanese voices hidden until the 107 MB dictionary can be downloaded.
 - Read the NeuTTS Open License 1.1 before distributing Murmur.
 

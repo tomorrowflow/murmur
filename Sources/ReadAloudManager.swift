@@ -129,6 +129,8 @@ class ReadAloudManager {
 
     // LLM
     private let llmClient = LLMClient()
+    /// Whose voice this session speaks in: Read Aloud, or a Claude Code recap.
+    var feature: SpeakingFeature = .readAloud
 
     // Settings
     private var resumeBehavior: ReadAloudResumeBehavior {
@@ -726,7 +728,7 @@ class ReadAloudManager {
 
     private func synthesizeSentence(_ text: String) async -> Data? {
         do {
-            guard let audioData = try await ReadAloudSpeech.synthesize(text, kokoroSpeed: 1.15) else {
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: feature, kokoroSpeed: 1.15) else {
                 NSLog("ReadAloud: no TTS engine available (Kokoro not loaded, NeuTTS not downloaded)")
                 return nil
             }

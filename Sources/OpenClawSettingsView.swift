@@ -73,6 +73,7 @@ struct OpenClawSettingsView: View {
                 Section {
                     Toggle("Interrupt OpenClaw while it speaks", isOn: $interruptDuringTTS)
                     Toggle("Listen for a follow-up after each answer", isOn: $autoRecordAfterTTS)
+                    FeatureVoicePicker(feature: .openClaw)
                 } header: {
                     Text("Conversation")
                 } footer: {

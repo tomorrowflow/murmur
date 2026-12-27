@@ -60,6 +60,8 @@ struct ClaudeSettingsView: View {
             Toggle("Read recaps aloud", isOn: $viewModel.recapEnabled)
             Toggle("Reply by voice after the recap", isOn: $viewModel.recapReplyByVoice)
                 .disabled(!viewModel.recapEnabled)
+            FeatureVoicePicker(feature: .recaps)
+                .disabled(!viewModel.recapEnabled)
             Picker("Before reading", selection: $viewModel.recapPreprocessMode) {
                 Text("Read the message as it is").tag("none")
                 Text("Remove code, paths and markdown").tag("regex")

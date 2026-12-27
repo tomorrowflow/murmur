@@ -717,9 +717,8 @@ extension AppDelegate {
     /// if another tab or app is in front by the time it's ready.
     private func pinFocusedRexPane() {
         let generation = sttStartGeneration
-        let windowTitle = sttPushToTalkTargetWindow.flatMap(Self.axTitle)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let pane = RexBridge.focusedPane(windowTitle: windowTitle)
+            let pane = RexBridge.focusedPane()
             DispatchQueue.main.async {
                 guard let self, let pane, self.sttStartGeneration == generation,
                       self.sttPushToTalkTargetApp?.bundleIdentifier == RexBridge.bundleID else { return }

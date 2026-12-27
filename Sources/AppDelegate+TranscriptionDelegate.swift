@@ -253,18 +253,18 @@ extension AppDelegate {
     }
 
     /// Types into the Rex pane without bringing it forward; pastes the usual way if Rex
-    /// refuses. If Rex is in front, the pane also gets focus so the text is in view.
+    /// refuses. If Rex is in front, it shows the pane so the text is in view.
     private func typeIntoRexPane(_ text: String, pane: RexPane, d: Dictation) {
         let rexInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == RexBridge.bundleID
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let typed = RexBridge.type(text, into: pane, pressReturn: d.sendReturn)
-            if typed && rexInFront { RexBridge.focus(pane) }
+            if typed && rexInFront { RexBridge.show(pane) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 if typed {
-                    print("Dictation: typed into Rex pane \(Self.rexPaneDetail(pane)) in the background")
+                    NSLog("Dictation: typed into Rex pane \(Self.rexPaneDetail(pane)) in the background")
                 } else {
-                    print("Dictation: Rex refused, pasting instead")
+                    NSLog("Dictation: Rex refused, pasting instead")
                     self.pasteTextIntoApp(text, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
                 }
             }

@@ -17,17 +17,6 @@ final class RexPanesTests: XCTestCase {
         XCTAssertNil(RexPanes.pane(forTmuxSession: "", in: panes))
     }
 
-    func testFocusedPaneFromTheWindowTitle() {
-        let sessions = [RexSessionFocus(sessionLabel: "work", focused: pane("a", label: "shell", title: "zsh", session: "w")),
-                        RexSessionFocus(sessionLabel: "remote", focused: pane("b", label: "murmur@openclaw", title: "murmur@openclaw", session: "r"))]
-        XCTAssertEqual(RexPanes.focusedPane(windowTitle: "murmur@openclaw", sessions: sessions)?.blockID, "b")
-        XCTAssertEqual(RexPanes.focusedPane(windowTitle: "work", sessions: sessions)?.blockID, "a")
-        XCTAssertEqual(RexPanes.focusedPane(windowTitle: "remote — murmur@openclaw", sessions: sessions)?.blockID, "b")
-        XCTAssertNil(RexPanes.focusedPane(windowTitle: "Rex", sessions: sessions))
-        XCTAssertNil(RexPanes.focusedPane(windowTitle: nil, sessions: sessions))
-        XCTAssertEqual(RexPanes.focusedPane(windowTitle: nil, sessions: [sessions[0]])?.blockID, "a", "one session needs no title")
-    }
-
     func testTypedBytes() {
         XCTAssertEqual(RexPanes.typedBytes("one\ntwo", bracketedPaste: true), "\u{1b}[200~one\ntwo\u{1b}[201~")
         XCTAssertEqual(RexPanes.typedBytes("one\ntwo", bracketedPaste: false), "one two")

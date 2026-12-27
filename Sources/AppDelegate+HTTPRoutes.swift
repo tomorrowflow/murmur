@@ -298,13 +298,13 @@ extension AppDelegate {
             // nothing here, so the hook sends the tmux session and Murmur finds the pane
             // rsess opened for it ("SESSION@HOST"). The reply is typed into that pane.
             let tmuxSession = (json["tmuxSession"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-            let rexPane = autoRecord && !tmuxSession.isEmpty ? RexBridge.pane(forTmuxSession: tmuxSession) : nil
+            let rexPane = tmuxSession.isEmpty ? nil : RexBridge.pane(forTmuxSession: tmuxSession)
             if !tmuxSession.isEmpty {
                 NSLog("Recap: tmux session \(tmuxSession) → \(rexPane.map { "Rex pane \($0.label)" } ?? "no Rex pane")")
             }
 
+            // Resolved even without a reply: the overlay shows the terminal's icon either way.
             let (capturedApp, capturedWindow): (NSRunningApplication?, AXUIElement?) = await MainActor.run {
-                guard autoRecord else { return (nil, nil) }
                 if rexPane != nil {
                     return (NSRunningApplication.runningApplications(withBundleIdentifier: RexBridge.bundleID).first, nil)
                 }

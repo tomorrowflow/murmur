@@ -29,20 +29,21 @@ enum RexBridge {
             ?? RexPanes.pane(forTmuxSession: tmuxSession, in: sessions.flatMap { panes(in: $0) })
     }
 
-    /// The pane the user is typing in, if Rex's front window shows which one.
-    static func focusedPane(windowTitle: String?) -> RexPane? {
-        guard isRunning else { return nil }
-        let sessions: [RexSessionFocus] = sessionIDs().compactMap { id in
-            guard let view = json(["api", "call", "session.view", jsonString(["session_id": id])]),
-                  let active = view["active_window_id"] as? String,
-                  let window = (view["windows"] as? [[String: Any]])?.first(where: { $0["window_id"] as? String == active }),
-                  let block = window["focused_block_id"] as? String else { return nil }
-            let label = panes(in: id, titlesWhere: { _ in false }).first { $0.blockID == block }?.label ?? ""
-            return RexSessionFocus(sessionLabel: view["label"] as? String ?? "",
-                                   focused: RexPane(blockID: block, sessionID: id, label: label, title: title(of: block, in: id)))
+    /// The pane focused in the session Rex shows (AppleScript tells which session that is).
+    static func focusedPane() -> RexPane? {
+        guard isRunning,
+              let session = appleScript("tell application \"Rex\" to get id of current session")?
+                .split(separator: "/").last.map(String.init),
+              let view = json(["api", "call", "session.view", jsonString(["session_id": session])]),
+              let active = view["active_window_id"] as? String,
+              let window = (view["windows"] as? [[String: Any]])?.first(where: { $0["window_id"] as? String == active }),
+              let block = window["focused_block_id"] as? String else {
+            NSLog("Rex: couldn't tell the focused pane")
+            return nil
         }
-        let pane = RexPanes.focusedPane(windowTitle: windowTitle, sessions: sessions)
-        print("Rex: window \"\(windowTitle ?? "-")\" → \(pane.map { "pane \($0.label.isEmpty ? $0.title : $0.label)" } ?? "no pane (\(sessions.count) sessions)")")
+        let label = panes(in: session, titlesWhere: { _ in false }).first { $0.blockID == block }?.label ?? ""
+        let pane = RexPane(blockID: block, sessionID: session, label: label, title: title(of: block, in: session))
+        NSLog("Rex: focused pane \(pane.label) (\(pane.title))")
         return pane
     }
 
@@ -60,10 +61,29 @@ enum RexBridge {
         return true
     }
 
-    /// Focuses `pane` inside Rex. Rex brings its tab forward only if that session is the
-    /// one on screen; showing another session needs Remote Control (Rex → Settings → General).
-    static func focus(_ pane: RexPane) {
+    /// Brings Rex to the front showing `pane`'s session, with `pane` focused.
+    static func show(_ pane: RexPane) {
         _ = run(["api", "call", "session.focus_block", jsonString(["session_id": pane.sessionID, "block_id": pane.blockID])])
+        _ = appleScript("tell application \"Rex\" to show (first session whose id ends with \"\(pane.sessionID)\")")
+    }
+
+    /// Output of an AppleScript run by osascript (Murmur needs Automation access to Rex).
+    private static func appleScript(_ source: String) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do { try process.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            NSLog("Rex: AppleScript failed: \(message.trimmingCharacters(in: .whitespacesAndNewlines))")
+            return nil
+        }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - rex
@@ -113,7 +133,7 @@ enum RexBridge {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            print("Rex: \(args.prefix(3).joined(separator: " ")) failed (exit \(process.terminationStatus))")
+            NSLog("Rex: \(args.prefix(3).joined(separator: " ")) failed (exit \(process.terminationStatus))")
             return nil
         }
         return data

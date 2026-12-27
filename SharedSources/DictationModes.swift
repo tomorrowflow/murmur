@@ -209,3 +209,18 @@ public enum CommandPrompt {
         return "<instruction>\n\(instruction)\n</instruction>\n<selected_text>\n\(selection)\n</selected_text>"
     }
 }
+
+/// A mode chosen for one dictation, instead of the one its app would pick.
+public enum ModeOverride: Equatable, Sendable {
+    case mode(UUID)
+    /// Plain dictation: no mode, even if the app has one.
+    case noMode
+
+    /// The pick after `current` when stepping through `modes`, then "no mode", then round again.
+    public static func next(after current: UUID?, in modes: [UUID]) -> ModeOverride {
+        guard let current, let index = modes.firstIndex(of: current) else {
+            return modes.first.map { .mode($0) } ?? .noMode
+        }
+        return index + 1 < modes.count ? .mode(modes[index + 1]) : .noMode
+    }
+}

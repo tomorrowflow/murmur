@@ -124,7 +124,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Modes")
             } footer: {
-                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser.")
+                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }

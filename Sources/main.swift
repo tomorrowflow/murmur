@@ -78,6 +78,8 @@ extension KeyboardShortcuts.Name {
     static let handsFreeLock = Self("handsFreeLock")
     /// Option+Return while holding Right Option: flip whether this dictation presses Return.
     static let returnToggle = Self("returnToggle")
+    /// Option+Tab while recording: step through the modes for this dictation only.
+    static let modeCycle = Self("modeCycle")
     /// Command mode: hold (or tap to start/stop), speak an instruction for the selected text.
     static let commandMode = Self("commandMode")
 }
@@ -181,6 +183,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var sttPushToTalkTargetHost: String?
     var handsFreeLockRegistered = false
     var returnToggleRegistered = false
+    var modeCycleRegistered = false
+    /// The mode picked with Option+Tab for the dictation in progress; nil follows the app.
+    var sttModeOverride: ModeOverride?
     /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
     var sttReturnOverride: Bool?
     /// Command mode in progress: where the result goes and what it edits.
@@ -363,6 +368,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 
         setupHandsFreeLockShortcut()
         setupReturnToggleShortcut()
+        setupModeCycleShortcut()
         setupCommandModeShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in

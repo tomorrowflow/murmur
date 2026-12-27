@@ -146,6 +146,48 @@ extension AppDelegate {
             if holding { KeyboardShortcuts.enable(.returnToggle) } else { KeyboardShortcuts.disable(.returnToggle) }
             returnToggleRegistered = holding
         }
+        // Hands-free too: Option isn't held there, so Option+Tab is a deliberate press.
+        let recording = rightOptionState == .recording || rightOptionState == .recordingToggle
+        if recording != modeCycleRegistered {
+            if recording { KeyboardShortcuts.enable(.modeCycle) } else { KeyboardShortcuts.disable(.modeCycle) }
+            modeCycleRegistered = recording
+        }
+    }
+
+    func setupModeCycleShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.tab, modifiers: [.option]), for: .modeCycle)
+        KeyboardShortcuts.onKeyDown(for: .modeCycle) { [weak self] in
+            self?.cycleModeForThisDictation()
+        }
+        KeyboardShortcuts.disable(.modeCycle)
+        modeCycleRegistered = false
+    }
+
+    /// The mode the dictation in progress will use: the Option+Tab pick, else the app's.
+    func effectiveMode() -> DictationMode? {
+        let store = DictationModeStore.shared
+        switch sttModeOverride {
+        case .mode(let id)?: return store.modes.first { $0.id == id }
+        case .noMode?: return nil
+        case nil:
+            let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
+            return store.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
+        }
+    }
+
+    private func cycleModeForThisDictation() {
+        guard rightOptionState == .recording || rightOptionState == .recordingToggle else { return }
+        let modes = DictationModeStore.shared.modes.filter(\.enabled)
+        let next = ModeOverride.next(after: effectiveMode()?.id, in: modes.map(\.id))
+        sttModeOverride = next
+        let name = effectiveMode()?.name
+        audioOverlay?.viewModel.modeName = name ?? "No mode"
+        // The Return badge follows the mode unless Return was flipped by hand.
+        if sttReturnOverride == nil, audioOverlay?.viewModel.sendsReturn != nil {
+            audioOverlay?.viewModel.sendsReturn = usualSendReturn()
+        }
+        print("PTT: mode for this dictation → \(name ?? "no mode")")
+        PTTTonePlayer.shared.playInterruptTone()
     }
 
     func setupReturnToggleShortcut() {
@@ -160,9 +202,7 @@ extension AppDelegate {
     /// Whether the dictation in progress would press Return, before any flip.
     func usualSendReturn() -> Bool {
         let global = UserDefaults.standard.object(forKey: "ptt.stt.sendReturn") as? Bool ?? true
-        let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
-        let mode = DictationModeStore.shared.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
-        return (mode?.autoEnter ?? .inherit).resolve(global: global)
+        return (effectiveMode()?.autoEnter ?? .inherit).resolve(global: global)
     }
 
     private func toggleReturnForThisDictation() {
@@ -453,6 +493,7 @@ extension AppDelegate {
         }
         sttPushToTalkTargetHost = nil
         sttReturnOverride = nil
+        sttModeOverride = nil
         audioOverlay?.viewModel.sendsReturn = nil
         if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
             BrowserContext.fetchHost(for: app) { [weak self] host in

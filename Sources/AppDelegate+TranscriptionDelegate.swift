@@ -162,6 +162,8 @@ extension AppDelegate {
         let targetHost = targetApp == nil ? nil : sttPushToTalkTargetHost
         let returnOverride = sttPushToTalkActive ? sttReturnOverride : nil
         sttReturnOverride = nil
+        let modeOverride = sttModeOverride
+        sttModeOverride = nil
         sttPushToTalkActive = false
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
@@ -186,7 +188,12 @@ extension AppDelegate {
         // Without a pinned target (Cmd+Opt+C), the text lands in whatever is in front.
         let destinationApp = targetApp ?? NSWorkspace.shared.frontmostApplication
         let store = DictationModeStore.shared
-        let mode = store.match(bundleID: destinationApp?.bundleIdentifier, host: targetHost)
+        let mode: DictationMode?
+        switch modeOverride {
+        case .mode(let id)?: mode = store.modes.first { $0.id == id }
+        case .noMode?: mode = nil
+        case nil: mode = store.match(bundleID: destinationApp?.bundleIdentifier, host: targetHost)
+        }
         let dictation = Dictation(
             raw: text,
             spoken: spoken,

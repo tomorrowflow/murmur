@@ -28,6 +28,8 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var liveTextHeight: CGFloat = 0
     /// Shown once the user flips Return for this dictation (Option+Return); nil hides the badge.
     @Published var sendsReturn: Bool?
+    /// The mode picked with Option+Tab for this dictation; nil hides the chip.
+    @Published var modeName: String?
     /// Recording a command-mode instruction rather than a dictation.
     @Published var commandMode = false
     /// Set once per session. The level callback fires ~20 times a second and
@@ -46,6 +48,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
 
     func resetTarget() {
         didPopulateTarget = false
+        modeName = nil
         targetAppIcon = nil
         targetAppName = nil
         targetWindowDetail = nil
@@ -154,6 +157,16 @@ struct AudioTranscriptionOverlayView: View {
                     .lineLimit(1)
 
                 Spacer()
+
+                if let mode = viewModel.modeName, viewModel.state == .listening || viewModel.state == .transcribing {
+                    Text(mode)
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                        .foregroundColor(.accentColor)
+                        .lineLimit(1)
+                        .help("Mode for this dictation (Option+Tab to change)")
+                }
 
                 if let sends = viewModel.sendsReturn, viewModel.state == .listening || viewModel.state == .transcribing {
                     HStack(spacing: 3) {

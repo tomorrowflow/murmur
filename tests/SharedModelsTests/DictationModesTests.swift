@@ -125,3 +125,21 @@ final class DictationStatsTests: XCTestCase {
         XCTAssertTrue(CommandPrompt.user(instruction: "write a haiku", selection: nil).contains("no selected text"))
     }
 }
+
+final class ModeOverrideTests: XCTestCase {
+    func testStepsThroughModesThenNoModeThenRoundAgain() {
+        let a = UUID(), b = UUID()
+        XCTAssertEqual(ModeOverride.next(after: nil, in: [a, b]), .mode(a))
+        XCTAssertEqual(ModeOverride.next(after: a, in: [a, b]), .mode(b))
+        XCTAssertEqual(ModeOverride.next(after: b, in: [a, b]), .noMode)
+    }
+
+    func testUnknownCurrentStartsAtTheFirstMode() {
+        let a = UUID()
+        XCTAssertEqual(ModeOverride.next(after: UUID(), in: [a]), .mode(a))
+    }
+
+    func testWithoutModesThereIsOnlyNoMode() {
+        XCTAssertEqual(ModeOverride.next(after: nil, in: []), .noMode)
+    }
+}

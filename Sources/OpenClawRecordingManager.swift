@@ -102,6 +102,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
     /// The engine died or never came up. Undo what `startRecording` set up and tell the UI.
     private func abandonSession(reason: String) {
+        AudioDucker.shared.restore()
         removeEscapeMonitor()
         delegate?.openClawDidFail(error: reason)
     }
@@ -126,6 +127,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     func cancelRecording() {
         if isRecording {
             recorder.cancel()
+            AudioDucker.shared.restore()
             removeEscapeMonitor()
             cancelStreamingTTS()
             print("OpenClaw: recording cancelled")
@@ -166,6 +168,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return event
         }
 
+        if AudioDuckMode.current.ducksRecording { AudioDucker.shared.duck() }
         recorder.start(maxBufferSamples: maxBufferSamples)
         print("OpenClaw: recording started")
     }
@@ -174,6 +177,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     private func stopRecording() {
         // The Escape monitors stay installed until the run ends (see
         // `endProcessing`) so the user can also abort the request phase.
+        AudioDucker.shared.restore()
         recorder.stop { [weak self] samples in
             self?.handleCapturedAudio(samples)
         }
@@ -195,6 +199,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         // and shipping that to Claude triggers spurious chat sessions.
         if durationSeconds < 0.60 {
             print("OpenClaw: recording too short (\(String(format: "%.2f", durationSeconds))s)")
+            endProcessing()
             delegate?.openClawRecordingWasCancelled()
             return
         }
@@ -242,8 +247,10 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             return
         }
         guard !text.isEmpty else {
+            // Staying silent ends the conversation; it isn't an error.
+            print("OpenClaw: no speech in the recording — closing")
             endProcessing()
-            delegate?.openClawDidFail(error: "Transcription produced no text")
+            delegate?.openClawRecordingWasCancelled()
             return
         }
 

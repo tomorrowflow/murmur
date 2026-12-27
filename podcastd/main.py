@@ -17,6 +17,7 @@ from ingest import ingest_email, ingest_pdf, ingest_url
 from interrupt_handler import handle_interrupt
 from script_generator import _resolve_target_minutes, generate_script
 from session import PodcastSession, SessionState
+import progress
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,17 +71,6 @@ def _make_progress_cb(websocket, session_id: str, chunk_label: str):
     return on_progress
 
 
-def _estimate_script_tokens(target_minutes: int) -> int:
-    """Heuristic for expected generated-script token count (including JSON wrapper).
-
-    Rough: ~150 spoken words/min × ~1.3 tokens/word = ~200 tokens/min of dialogue,
-    plus ~75% JSON-wrapper overhead ≈ 350 tokens/min. Capped at the practical
-    num_predict budget. Used only to drive the progress-bar percent — slight
-    misses are fine."""
-    rough = max(500, int(target_minutes * 350))
-    return min(rough, 16000)
-
-
 def _make_distill_progress_cb(websocket, session_id: str, source_chars: int):
     """Callback that reports source-distillation progress.
 
@@ -91,18 +81,28 @@ def _make_distill_progress_cb(websocket, session_id: str, source_chars: int):
     # ~5.5k tokens; distilled output ~30% of input ≈ 1.6k tokens/part.
     estimated_out_tokens = max(500, int(source_chars * 0.30 / 4))
 
+    # Each part's count starts at 0; the bar follows the sum over all parts.
+    part_tokens: dict[str, int] = {}
+
     def on_progress(token_count: int, phase: str):
         parts_info = ""
+        part = ""
         is_thinking = False
         if phase.startswith("distill:"):
             body = phase[len("distill:"):]
             if ":" in body:
                 body, suffix = body.split(":", 1)
                 is_thinking = suffix == "thinking"
+            part = body
             parts_info = f" ({body})"
-        pct = min(int(token_count / max(1, estimated_out_tokens) * 100), 95)
-        phase_hint = " (thinking)" if is_thinking else ""
-        msg = f"Distilling source{parts_info}{phase_hint} — {token_count:,} tokens"
+        if is_thinking:
+            pct = -1
+            msg = f"Distilling source{parts_info} — thinking, {token_count:,} tokens"
+        else:
+            part_tokens[part] = token_count
+            done = sum(part_tokens.values())
+            pct = progress.percent(done, estimated_out_tokens)
+            msg = f"Distilling source{parts_info} — {done:,} of ~{estimated_out_tokens:,} tokens"
         try:
             asyncio.create_task(_safe_send(websocket, {
                 "type": "PROGRESS",
@@ -128,10 +128,14 @@ def _make_llm_progress_cb(
     We translate (token_count, phase) into a PROGRESS frame so the overlay can
     show a filling bar + live token count instead of a spinner that seems stuck."""
     def on_progress(token_count: int, phase: str):
-        denom = max(1, estimated_tokens)
-        pct = min(int(token_count / denom * 100), 95)
-        phase_hint = " (thinking)" if phase == "thinking" else ""
-        msg = f"Generating script ({label}){phase_hint} — {token_count:,} tokens"
+        # Thinking length can't be predicted, so the bar waits (indeterminate)
+        # and only the script itself fills it.
+        if phase == "thinking":
+            pct = -1
+            msg = f"Generating script ({label}) — thinking, {token_count:,} tokens"
+        else:
+            pct = progress.percent(token_count, estimated_tokens)
+            msg = f"Generating script ({label}) — {token_count:,} of ~{estimated_tokens:,} tokens"
         try:
             asyncio.create_task(_safe_send(websocket, {
                 "type": "PROGRESS",
@@ -340,7 +344,7 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
             websocket, session.session_id,
             stage="scripting",
             label=f"~{target_minutes} min podcast",
-            estimated_tokens=_estimate_script_tokens(target_minutes),
+            estimated_tokens=progress.script_tokens(target_minutes),
         )
         distill_progress = _make_distill_progress_cb(
             websocket, session.session_id,
@@ -590,8 +594,8 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
             websocket, session.session_id,
             stage="interrupt_scripting",
             label="response",
-            # Interrupt replies are short dialogue (~30–60 seconds of speech).
-            estimated_tokens=600,
+            # Interrupt replies are 3–8 turns of ~30 words, ~2 tokens a word.
+            estimated_tokens=400,
         )
         async with gpu_lock:
             if session.session_id not in sessions:

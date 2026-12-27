@@ -1,4 +1,5 @@
 import Cocoa
+import SharedModels
 import UniformTypeIdentifiers
 
 private struct ParsedEntry {
@@ -20,7 +21,7 @@ private struct ParsedEntry {
 /// Maximum number of preview lines shown before a "show more" ellipsis.
 private let kPreviewLineLimit = 2
 
-class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate, NSTableViewDataSource, NSSearchFieldDelegate {
+class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate, NSTableViewDataSource, NSSearchFieldDelegate, NSMenuDelegate {
     private let tableView: NSTableView
     private let scrollView: NSScrollView
     private let clearButton: NSButton
@@ -109,9 +110,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         scrollView.documentView = tableView
 
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Copy Text", action: #selector(contextCopy), keyEquivalent: "c"))
-        menu.addItem(NSMenuItem(title: "Save Audio…", action: #selector(contextSaveAudio), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Delete", action: #selector(contextDelete), keyEquivalent: ""))
+        menu.delegate = self   // items depend on the clicked row; built in menuNeedsUpdate
         tableView.menu = menu
 
         clearButton.target = self
@@ -344,6 +343,75 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(spoken, forType: .string)
+    }
+
+    // MARK: - Context menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(NSMenuItem(title: "Copy Text", action: #selector(contextCopy), keyEquivalent: "c"))
+        let row = tableView.clickedRow
+        if row >= 0, row < entries.count, entries[row].kind == .transcript, entries[row].durationSeconds != nil {
+            let entry = entries[row]
+            if entry.rawText != nil {
+                menu.addItem(NSMenuItem(title: "Copy Original Transcript", action: #selector(contextCopyRaw), keyEquivalent: ""))
+            }
+            let again = NSMenuItem(title: "Clean Up Again", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            let plain = NSMenuItem(title: "Default Cleanup", action: #selector(contextCleanUpAgain(_:)), keyEquivalent: "")
+            plain.representedObject = row
+            sub.addItem(plain)
+            let modes = DictationModeStore.shared.modes
+            if !modes.isEmpty { sub.addItem(.separator()) }
+            for mode in modes {
+                let item = NSMenuItem(title: mode.name, action: #selector(contextCleanUpAgain(_:)), keyEquivalent: "")
+                item.representedObject = CleanUpRequest(row: row, modeID: mode.id)
+                sub.addItem(item)
+            }
+            again.submenu = sub
+            menu.addItem(again)
+        }
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Save Audio…", action: #selector(contextSaveAudio), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Delete", action: #selector(contextDelete), keyEquivalent: ""))
+    }
+
+    private final class CleanUpRequest: NSObject {
+        let row: Int, modeID: UUID
+        init(row: Int, modeID: UUID) { self.row = row; self.modeID = modeID }
+    }
+
+    @objc private func contextCopyRaw() {
+        let row = tableView.clickedRow
+        guard row >= 0, row < entries.count, let raw = entries[row].rawText else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(raw, forType: .string)
+    }
+
+    /// Runs the original transcript through the cleanup again (optionally as a mode) and copies the result.
+    @objc private func contextCleanUpAgain(_ sender: NSMenuItem) {
+        let request = sender.representedObject as? CleanUpRequest
+        let row = request?.row ?? (sender.representedObject as? Int ?? -1)
+        guard row >= 0, row < entries.count else { return }
+        let entry = entries[row]
+        let store = DictationModeStore.shared
+        let mode = request.flatMap { r in store.modes.first { $0.id == r.modeID } }
+        let source = PersonalDictionary.applyWords(Backtrack.apply(entry.rawText ?? entry.text), entries: PersonalDictionaryStore.shared.entries)
+        let dictionary = PersonalDictionaryStore.shared.entries
+        let system = DictationPrompt.system(mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
+                                            vocabulary: PersonalDictionary.vocabulary(dictionary))
+        Task { @MainActor in
+            do {
+                let output = try await LLMClient().chat(system: system, user: DictationPrompt.user(transcript: source))
+                let result = PersonalDictionary.applySnippets(output.trimmingCharacters(in: .whitespacesAndNewlines), entries: dictionary)
+                guard !result.isEmpty else { throw CocoaError(.featureUnsupported) }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(result, forType: .string)
+                AppNotifier.notify(title: "Cleaned up again\(mode.map { " (\($0.name))" } ?? "") — copied", body: result)
+            } catch {
+                AppNotifier.notify(title: "Couldn't clean up again", body: "The LLM didn't answer: \(error.localizedDescription). Check the LLM in Settings → Accounts.")
+            }
+        }
     }
 
     @objc private func contextCopy() {

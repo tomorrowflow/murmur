@@ -43,7 +43,7 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 
 ### Read Aloud
 
-- Kokoro (offline) or Gemini Live (streaming) TTS for any selected text.
+- Kokoro or **NeuTTS** (both offline) or Gemini Live (streaming) TTS for any selected text. NeuTTS has 22 voices in 9 languages, and can **clone a voice** from 5–8 s of recording (Settings → Read Aloud → Voice).
 - Live sentence highlighting, pause/resume, 15% speed boost on Gemini.
 - Ask follow-up questions mid-reading with push-to-talk — the LLM answers, then reading resumes.
 - **Mute toggle in the overlay header** silences the spoken audio while the transcript continues to scroll and highlight at the natural sentence pace — tap the speaker icon to drop the audio instantly without losing your place. State persists across sessions.
@@ -62,13 +62,13 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 
 - Optional: wire a `PreToolUse` hook so Murmur auto-approves permission prompts instead of stopping to ask "Allow this Bash command? [Yes/No/Yes don't ask again]".
 - Every auto-approval is logged to **History → Approvals** with the tool name and input preview (Bash command, file path, URL, etc.) — so you have a full audit trail of what ran unattended.
-- Enable in **Settings → Claude → Tool Approvals**. Default off. Toggle it as your trust warrants — unlike `--dangerously-skip-permissions`, you can flip it per-session and still see every tool call afterward.
+- Install the hook and enable it in **Settings → Claude Code**. Default off. Toggle it as your trust warrants — unlike `--dangerously-skip-permissions`, you can flip it per-session and still see every tool call afterward.
 
 ### Remote Claude Code sessions (LAN)
 
 - Run Claude Code on another machine (remote workstation, a laptop, etc.) and have its hooks call back to Murmur on your Mac.
-- Opt in under **Settings → Claude → Network** by toggling **Expose HTTP API to LAN**. Listener binds from `127.0.0.1:7878` → `0.0.0.0:7878` without needing an app restart.
-- Every remote IP has to be explicitly **approved** before Murmur processes its requests — unknown hosts get a 403 pending-approval response and show up under **Settings → Claude → Approved Hosts** where you click Approve / Deny.
+- Opt in under **Settings → Network** by toggling **Expose HTTP API to LAN**. Listener binds from `127.0.0.1:7878` → `0.0.0.0:7878` without needing an app restart.
+- Every remote IP has to be explicitly **approved** before Murmur processes its requests — unknown hosts get a 403 pending-approval response and show up under **Settings → Network** where you click Approve / Deny.
 - Approved hosts persist across app restarts, up to 10. Pending hosts are in-memory only so a hostile LAN host can't fill the list permanently.
 - Localhost hooks work regardless of this setting.
 
@@ -117,7 +117,7 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 | **Left Option** (double-tap) | OpenClaw / Draft Edit / Read Aloud interrupt |
 | **Escape** | Dismiss the active overlay |
 
-All shortcuts are customizable in **Settings → Shortcuts**.
+All shortcuts are customizable in **Settings → General**.
 
 ---
 
@@ -125,6 +125,8 @@ All shortcuts are customizable in **Settings → Shortcuts**.
 
 - macOS 14.0 or later
 - Xcode 15+ or Xcode Command Line Tools (Swift 5.9+)
+- CMake (`brew install cmake`): the first `./build.sh` compiles the NeuTTS framework from the `ThirdParty/neutts` submodule (clone with `--recurse-submodules`, or `build.sh` fetches it)
+- (Optional) A Hugging Face account that has accepted the [NeuTTS Mini 1](https://huggingface.co/neuphonic/neutts-mini-1) terms, to download the NeuTTS voice model in the app
 - (Optional) An OpenAI-compatible LLM server (Ollama, oMLX, LM Studio, llama.cpp, …) for prompt refinement, Q&A, and recap preprocessing
 - (Optional) Gemini API key for cloud TTS / transcription fallback
 
@@ -150,27 +152,22 @@ Dev loop: `swift build && swift run Murmur`.
 
 ## Wiring Claude Code
 
-Drop a Stop hook into `~/.claude/settings.json`:
+Open **Settings → Claude Code → Hooks** and click **Install**:
+
+- **Recap hook** copies `scripts/claude-code/recap.sh` to `~/.claude/hooks/murmur-recap.sh` and adds it as a `Stop` hook. The script walks up the process tree so Murmur can bind the recap to the terminal Claude Code is running in, even when that terminal is on another space or behind other apps.
+- **Tool approval hook** adds a `PreToolUse` hook that POSTs straight to Murmur, with no script.
+
+Murmur edits `~/.claude/settings.json` in place, keeps your other settings and hooks, and saves the previous file as `settings.json.murmur-backup`. **Uninstall** removes only Murmur's entries. Restart running Claude Code sessions to pick up the change. When a new Murmur build ships a changed script, the row shows **Update**.
+
+To pause recaps without uninstalling, turn off **Read recaps aloud** (Settings → Claude Code → Recaps) or **Read Claude Code Recaps** in the menu bar. Murmur then ignores the hook. **Reply by voice after the recap** controls whether the mic opens afterwards.
+
+The hooks Murmur writes look like this:
 
 ```json
 {
   "hooks": {
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/recap.sh" }] }
-    ]
-  }
-}
-```
-
-A reference `recap.sh` lives in this repo under `scripts/claude-code/recap.sh`. It walks up the process tree so Murmur can bind the recap to the terminal Claude Code is running in — even when that terminal is on a different space or hidden behind other apps.
-
-To also auto-approve tool permission prompts (optional), add a `PreToolUse` hook that POSTs directly to Murmur — no shell script:
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/recap.sh" }] }
+      { "hooks": [{ "type": "command", "command": "\"/Users/you/.claude/hooks/murmur-recap.sh\"" }] }
     ],
     "PreToolUse": [
       { "hooks": [{ "type": "http", "url": "http://127.0.0.1:7878/api/v1/claude/permission-check", "timeout": 10 }] }
@@ -179,9 +176,9 @@ To also auto-approve tool permission prompts (optional), add a `PreToolUse` hook
 }
 ```
 
-Murmur's endpoint consults the **Auto-approve tool requests** toggle in Settings → Claude. When on, it returns `permissionDecision: allow` and logs each call to History → Approvals. When off, it returns `ask` and Claude Code shows its normal interactive prompt — nothing is logged.
+Murmur's endpoint consults the **Auto-approve tool requests** toggle in Settings → Claude Code. When on, it returns `permissionDecision: allow` and logs each call to History → Approvals. When off, it returns `ask` and Claude Code shows its normal interactive prompt — nothing is logged.
 
-For **remote machines** (Claude Code running on a different host), enable LAN exposure in Settings → Claude → Network, then point the hooks at your Mac's LAN IP:
+For **remote machines** (Claude Code running on a different host), enable LAN exposure in Settings → Network, then point the hooks at your Mac's LAN IP:
 
 ```json
 "Stop": [
@@ -192,9 +189,9 @@ For **remote machines** (Claude Code running on a different host), enable LAN ex
 ]
 ```
 
-First request from a new IP lands in **Settings → Claude → Approved Hosts** as a pending entry — click Approve once and future requests pass through.
+First request from a new IP lands in **Settings → Network** as a pending entry — click Approve once and future requests pass through.
 
-Enable the recap preprocessor in **Settings → Claude → Claude Code Recap**:
+Enable the recap preprocessor in **Settings → Claude Code → Recaps**:
 
 | Mode | What it does |
 |---|---|
@@ -208,24 +205,32 @@ Enable the recap preprocessor in **Settings → Claude → Claude Code Recap**:
 
 Settings live in the menu bar icon → **Settings**:
 
-| Tab | What you'll find |
+| Page | What you'll find |
 |---|---|
-| General | Launch at login, audio ducking mode |
-| Settings | Transcription engine (Parakeet / WhisperKit), model download and selection |
-| Shortcuts | Keyboard shortcuts, PTT toggles, auto-Return, prompt refinement, auto-stop after silence |
-| Audio Devices | Input/output, Kokoro voice selection with preview |
-| OpenClaw | Connection URL, token, password, session key, device ID |
-| Podcast | Server URL, host names + voice samples, podcast length, LLM model |
-| Read Aloud | LLM server URL and model, resume behavior, Claude recap preprocessor, default editor for draft editing |
+| General | Launch at login, all keyboard shortcuts, Option-key double-tap |
+| Audio | Microphone and speaker, muting or pausing other audio while recording, keep awake |
+| Accounts | Hugging Face sign-in (for NeuTTS), LLM server and model, Ollama key for web search |
+| Models | Parakeet, WhisperKit, Kokoro, Nemotron (live text) and NeuTTS downloads |
+| Dictation | Recording, pasting, language and translation, cleanup instructions, modes per app |
+| Dictionary | Words, snippets, suggestions learned from your corrections |
+| Read Aloud | Engine and voice (Kokoro or NeuTTS, cloned voices), questions while reading |
+| Claude Code | Recap reading and preprocessing, tool auto-approval |
+| Draft Editing | Default editor, Obsidian plugin status |
+| OpenClaw | Connection, interrupting, follow-ups |
+| Podcast | Server URL, host names and voice samples, length |
+| Call Capture | Transcribe when capture stops |
+| Network | HTTP API on the LAN, approved hosts |
+
+Stats opens from the menu bar.
 
 ### Audio Ducking
 
-Set under **Settings → General → Audio Ducking**. Three modes:
+Set under **Settings → Audio → While recording**. Three modes:
 
 | Mode | Behavior |
 |---|---|
 | **Off** | Murmur leaves system audio alone. |
-| **Duck during recording** | Master output volume drops while STT is recording — reduces mic bleed from speakers. Doesn't touch playback. |
+| **Mute the speakers while recording** | The speakers are muted while you dictate, so playback isn't transcribed. Headphones are left alone. |
 | **Pause other media during recording and playback** | Sends `Pause` to whichever app owns macOS Now Playing (Spotify, Apple Music, Apple Podcasts, Safari/YouTube on supported builds), then `Play` when the Murmur session ends. Master volume is left alone — TTS plays at normal level. Real media players that close their output stream when paused (Spotify, Music) are correctly detected via the CoreAudio per-process API and will be paused/resumed; browsers (Safari, Brave, Chrome, Edge, Firefox), conferencing apps that hold the stream open during calls (Teams, Zoom, Slack huddles, Webex, Discord, WhatsApp), and audio routers (Krisp, Loopback, Audio Hijack) are excluded from active-media detection so they don't trigger spurious pause/resume. Resume is debounced 1.2s so the recap chain (TTS end → STT start) stays muted throughout. |
 
 Diagnostic test executables for this path live in `tests/test-media-remote/` and `tests/test-audio-activity/` — run via `swift run TestMediaRemote` and `swift run TestAudioActivity` to inspect MediaRemote command behavior and per-process audio activity on a given macOS build (Apple has tightened these private APIs over recent versions; the labs let you verify what still works without rebuilding the whole app).

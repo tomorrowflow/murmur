@@ -69,6 +69,14 @@ Unit tests live in `tests/SharedModelsTests/` (XCTest, target `SharedModelsTests
 | Cmd+Opt+A | Show transcription history |
 | Cmd+Opt+V | Paste last transcription at cursor |
 | Cmd+Opt+D | Toggle draft editing mode (TextMate integration) |
+| Cmd+Opt+E | Command mode: hold (or tap to start/stop), speak an instruction for the selected text |
+
+### NeuTTS (Read Aloud voice option)
+
+- `ThirdParty/neutts` is a git submodule pinned to NeuTTS v2.0.1. `build.sh` compiles `runtime/dist/apple/NeuTTS.xcframework` once, with `NEUTTS_TELEMETRY_URL=` and `NEUTTS_TELEMETRY_DEFAULT=-1` so the framework can never send usage reports. Delete `dist/` to force a rebuild.
+- `SharedSources/NeuTTSEngine.swift` owns the model (CPU only; faster than the Neural Engine in testing), built-in voices (bundled into `Contents/Resources/NeuTTSVoices` by `build.sh`) and cloned voices (`~/Library/Application Support/Murmur/NeuTTS/voices`). Models download to `…/Murmur/NeuTTS/models` with the user's Hugging Face token from the Keychain (`neutts.hfToken`).
+- `Sources/ReadAloudSpeech.swift` is the one place Read Aloud asks for speech; it picks Kokoro or NeuTTS from `readAloud.engine` and falls back to Kokoro when NeuTTS isn't downloaded.
+- `swift run TestNeuTTS <outdir> [clip.wav "transcript"]` checks download, speech, cloning and that telemetry is compiled out.
 
 ### Dependencies
 

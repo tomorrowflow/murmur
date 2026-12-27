@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import Combine
 
 // MARK: - Overlay State
 
@@ -18,6 +19,17 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
     @Published var state: AudioTranscriptionOverlayState = .hidden
     @Published var errorText: String = ""
     @Published var elapsedSeconds: Int = 0
+    /// Live preview text while recording; empty when the preview is off.
+    @Published var liveText: String = "" {
+        didSet { if liveText.isEmpty { liveTextHeight = 0 } }
+    }
+    /// Tallest the live text has been this dictation; it doesn't shrink, so the overlay doesn't bob
+    /// when the shown text jumps to the start of a newer sentence.
+    @Published var liveTextHeight: CGFloat = 0
+    /// Shown once the user flips Return for this dictation (Option+Return); nil hides the badge.
+    @Published var sendsReturn: Bool?
+    /// Recording a command-mode instruction rather than a dictation.
+    @Published var commandMode = false
     /// Set once per session. The level callback fires ~20 times a second and
     /// used to re-assign the three target properties every time whenever the
     /// icon happened to be nil (the plain hotkey path never sets one), firing
@@ -64,6 +76,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
         if state == .listening {
             errorText = ""
             if !wasListening {
+                liveText = ""
                 startRecordingTimer()
             }
         } else if state == .connecting {
@@ -87,9 +100,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
         stopRecordingTimer()
         state = .hidden
         errorText = ""
-        targetAppIcon = nil
-        targetAppName = nil
-        targetWindowDetail = nil
+        resetTarget()
         onDismiss?()
     }
 
@@ -144,6 +155,16 @@ struct AudioTranscriptionOverlayView: View {
 
                 Spacer()
 
+                if let sends = viewModel.sendsReturn, viewModel.state == .listening || viewModel.state == .transcribing {
+                    HStack(spacing: 3) {
+                        Image(systemName: "return")
+                        if !sends { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)) }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(sends ? .accentColor : .secondary)
+                    .help(sends ? "Will press Return after pasting" : "Won't press Return after pasting")
+                }
+
                 stateIndicator
 
                 Button(action: {
@@ -191,7 +212,8 @@ struct AudioTranscriptionOverlayView: View {
                         .foregroundColor(.primary.opacity(0.8))
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, viewModel.liveText.isEmpty ? 12 : 6)
+                liveTextView
 
             case .transcribing:
                 HStack(spacing: 8) {
@@ -202,7 +224,8 @@ struct AudioTranscriptionOverlayView: View {
                         .foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, viewModel.liveText.isEmpty ? 12 : 6)
+                liveTextView
 
             case .refining:
                 HStack(spacing: 8) {
@@ -256,6 +279,46 @@ struct AudioTranscriptionOverlayView: View {
         .glassBackground()
     }
 
+    /// The newest words stay visible: long text is cut from the front.
+    @ViewBuilder
+    private var liveTextView: some View {
+        if !viewModel.liveText.isEmpty {
+            Text(Self.tail(of: viewModel.liveText))
+                .font(.system(size: 12))
+                .foregroundColor(viewModel.state == .listening ? .primary.opacity(0.85) : .secondary)
+                .lineLimit(6)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.height, initial: true) { _, h in
+                        if h > viewModel.liveTextHeight { viewModel.liveTextHeight = h }
+                    }
+                })
+                .frame(minHeight: viewModel.liveTextHeight, alignment: .topLeading)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
+        }
+    }
+
+    /// About six overlay lines of the newest words, starting at a sentence when one begins early
+    /// enough, else at a word with "…". (SwiftUI's head truncation only trims the last line.)
+    static func tail(of text: String, limit: Int = 260) -> String {
+        guard text.count > limit else { return text }
+        let cut = text.suffix(limit)
+        var i = cut.startIndex
+        while let end = cut[i...].firstIndex(where: { ".?!".contains($0) }) {
+            let next = cut.index(after: end)
+            guard next < cut.endIndex else { break }
+            if cut[next] == " ", cut.distance(from: next, to: cut.endIndex) >= 60 {
+                return String(cut[cut.index(after: next)...])
+            }
+            i = next
+            if cut.distance(from: cut.startIndex, to: i) > limit / 2 { break }
+        }
+        let start = cut.firstIndex(of: " ").map { cut.index(after: $0) } ?? cut.startIndex
+        return "…" + cut[start...]
+    }
+
     @ViewBuilder
     private var stateIndicator: some View {
         switch viewModel.state {
@@ -266,7 +329,7 @@ struct AudioTranscriptionOverlayView: View {
                 Circle()
                     .fill(.red)
                     .frame(width: 6, height: 6)
-                Text("Recording")
+                Text(viewModel.commandMode ? "Command" : "Recording")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.secondary)
                 if promptRefinementEnabled {
@@ -296,6 +359,8 @@ struct AudioTranscriptionOverlayView: View {
 class AudioTranscriptionOverlayWindow {
     private var panel: NSPanel?
     private var panelResizeObserver: NSObjectProtocol?
+    private var hostingView: NSHostingView<AudioTranscriptionOverlayView>?
+    private var contentObserver: AnyCancellable?
     let viewModel = AudioTranscriptionOverlayViewModel()
 
     init() {
@@ -344,10 +409,25 @@ class AudioTranscriptionOverlayWindow {
         let panel = createGlassPanel(width: 300, height: 100)
         panel.contentView = hostingView
         self.panel = panel
+        self.hostingView = hostingView
+        // A borderless panel doesn't follow SwiftUI's size by itself: fit it after every change,
+        // so live text grows the overlay line by line instead of being squeezed into one line.
+        contentObserver = viewModel.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.fitPanelToContent() }
         panel.positionTopCentered()
         panelResizeObserver = observePanelResize(panel) { [weak self] in
             self?.panel?.positionTopCentered()
         }
+    }
+
+    private func fitPanelToContent() {
+        guard let panel, let hostingView else { return }
+        hostingView.layoutSubtreeIfNeeded()
+        let size = hostingView.fittingSize
+        guard size.height > 0, abs(size.height - panel.frame.height) > 0.5 || abs(size.width - panel.frame.width) > 0.5 else { return }
+        panel.setContentSize(size)
+        panel.positionTopCentered()
     }
 
     private func repositionPanel() {

@@ -274,12 +274,13 @@ extension AppDelegate {
             // Claude). When off, accept the request but do nothing — so the
             // hook doesn't error and the recap is silently dropped. Defaults
             // to on for setups that predate the toggle.
-            let recapEnabled = UserDefaults.standard.object(forKey: "recap.enabled") as? Bool ?? true
-            guard recapEnabled else {
+            guard AppDelegate.recapsEnabled else {
                 return (200, MurmurHTTPServer.jsonResponse(["ok": true, "skipped": "recap disabled"]))
             }
 
-            let autoRecord = json["autoRecordAfter"] as? Bool ?? false
+            // "Reply by voice" off: read the recap, but don't open the mic afterwards.
+            let replyByVoice = UserDefaults.standard.object(forKey: "recap.replyByVoice") as? Bool ?? true
+            let autoRecord = (json["autoRecordAfter"] as? Bool ?? false) && replyByVoice
             let overrideMode = json["preprocess"] as? String
             let mode = overrideMode
                 ?? UserDefaults.standard.string(forKey: "recap.preprocessMode")
@@ -297,17 +298,7 @@ extension AppDelegate {
                 guard autoRecord else { return (nil, nil) }
 
                 let ownPid = ProcessInfo.processInfo.processIdentifier
-                var resolved: NSRunningApplication? = nil
-                for pid in sourcePids {
-                    if pid == ownPid { continue }
-                    guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
-                    // .regular = normal Dock app. Shells / CLI tools typically
-                    // return .prohibited or nil, which we skip.
-                    if app.activationPolicy == .regular {
-                        resolved = app
-                        break
-                    }
-                }
+                let resolved = Self.terminalApp(inAncestors: sourcePids.filter { $0 != ownPid })
 
                 let app = resolved ?? NSWorkspace.shared.frontmostApplication
                 guard let app = app else { return (nil, nil) }

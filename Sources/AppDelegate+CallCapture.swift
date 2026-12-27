@@ -151,6 +151,10 @@ extension AppDelegate {
     // MARK: NSMenuDelegate (Capture Call submenu)
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === statusItem.menu {
+            recapMenuItem?.state = Self.recapsEnabled ? .on : .off
+            return
+        }
         guard menu === captureSubmenu else { return }
         menu.removeAllItems()
 

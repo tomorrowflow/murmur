@@ -725,13 +725,11 @@ class ReadAloudManager {
     // MARK: - Audio Synthesis & Playback
 
     private func synthesizeSentence(_ text: String) async -> Data? {
-        let ttsManager = await MainActor.run { ModelStateManager.shared.loadedTtsManager }
-        guard let ttsManager = ttsManager else {
-            NSLog("ReadAloud: Kokoro not loaded")
-            return nil
-        }
         do {
-            let audioData = try await ttsManager.synthesize(text: text, voiceSpeed: 1.15)
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, kokoroSpeed: 1.15) else {
+                NSLog("ReadAloud: no TTS engine available (Kokoro not loaded, NeuTTS not downloaded)")
+                return nil
+            }
             try Task.checkCancellation()
             return audioData
         } catch is CancellationError {

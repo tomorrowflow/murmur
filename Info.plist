@@ -31,6 +31,6 @@
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Murmur needs screen recording access to capture screen content for transcription.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Murmur needs accessibility access to read selected text and paste transcriptions.</string>
+	<string>Murmur talks to other apps to paste transcriptions, drive editors, and read the front browser tab address so dictation modes can match websites.</string>
 </dict>
 </plist>

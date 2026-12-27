@@ -77,6 +77,27 @@ class ModelStateManager: ObservableObject {
         }
     }
     @Published var modelLoadingStates: [String: ModelLoadingState] = [:]
+
+    // MARK: - Downloads
+    /// Progress of running downloads, by ModelEntry id.
+    @Published private(set) var meters: [String: DownloadMeter] = [:]
+    /// The last failed download or load, by ModelEntry id, until the next attempt.
+    @Published private(set) var failures: [String: String] = [:]
+
+    private func startMeter(_ id: String, bytes: Int64) {
+        failures[id] = nil
+        meters[id] = DownloadMeter(totalBytes: bytes)
+    }
+
+    /// A FluidAudio progress handler that feeds the meter for `id` on the main actor.
+    private func fluidProgress(_ id: String) -> DownloadUtils.ProgressHandler {
+        { progress in Task { @MainActor in ModelStateManager.shared.meters[id]?.apply(progress) } }
+    }
+
+    private func finishMeter(_ id: String, error: Error? = nil) {
+        meters[id] = nil
+        if let error, !(error is CancellationError) { failures[id] = error.localizedDescription }
+    }
     @Published var loadedWhisperKit: WhisperKit? = nil
     private var currentLoadingTask: Task<WhisperKit?, Never>? = nil
 
@@ -103,18 +124,7 @@ class ModelStateManager: ObservableObject {
     @Published private(set) var downloadedParakeetVersions: Set<ParakeetVersion> = []
 
     func refreshParakeetDownloadState() {
-        guard let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            downloadedParakeetVersions = []
-            return
-        }
-        var found: Set<ParakeetVersion> = []
-        for version in ParakeetVersion.allCases {
-            let modelName = version == .v2 ? "parakeet-tdt-0.6b-v2-coreml" : "parakeet-tdt-0.6b-v3-coreml"
-            let path = documentsPath
-                .appendingPathComponent("FluidAudio")
-                .appendingPathComponent(modelName)
-            if FileManager.default.fileExists(atPath: path.path) { found.insert(version) }
-        }
+        let found = Set(ParakeetVersion.allCases.filter(\.isDownloaded))
         if found != downloadedParakeetVersions { downloadedParakeetVersions = found }
     }
 
@@ -368,14 +378,14 @@ class ModelStateManager: ObservableObject {
         // Cancel any existing loading task (shouldn't happen with guard above, but just in case)
         currentParakeetLoadingTask?.cancel()
 
-        // Check if model is already cached - show "loading" vs "downloading"
-        let modelName = parakeetVersion == .v2 ? "parakeet-tdt-0.6b-v2-coreml" : "parakeet-tdt-0.6b-v3-coreml"
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let modelPath = documentsPath.appendingPathComponent("FluidAudio").appendingPathComponent(modelName)
-        let isAlreadyDownloaded = FileManager.default.fileExists(atPath: modelPath.path)
-
-        // Set appropriate state
+        let version = parakeetVersion
+        let isAlreadyDownloaded = version.isDownloaded
         parakeetLoadingState = isAlreadyDownloaded ? .loading : .downloading
+        failures[version.rawValue] = nil
+        if !isAlreadyDownloaded {
+            startMeter(version.rawValue, bytes: ModelCatalog.speech.first { $0.id == version.rawValue }?.bytes ?? 450_000_000)
+        }
+        let progress = fluidProgress(version.rawValue)
 
         // Create new loading task
         let task = Task { () -> Void in
@@ -387,7 +397,7 @@ class ModelStateManager: ObservableObject {
 
             do {
                 let transcriber = ParakeetTranscriber()
-                try await transcriber.loadModel(version: parakeetVersion)
+                try await transcriber.loadModel(version: version, progress: progress)
 
                 // Check if cancelled after loading
                 if Task.isCancelled {
@@ -402,6 +412,8 @@ class ModelStateManager: ObservableObject {
                 await MainActor.run {
                     self.loadedParakeetTranscriber = transcriber
                     self.parakeetLoadingState = .loaded
+                    self.finishMeter(version.rawValue)
+                    self.refreshParakeetDownloadState()
                 }
 
                 print("Parakeet model loaded successfully: \(parakeetVersion.displayName)")
@@ -414,8 +426,9 @@ class ModelStateManager: ObservableObject {
                 }
 
                 await MainActor.run {
-                    parakeetLoadingState = .notDownloaded
+                    parakeetLoadingState = version.isDownloaded ? .downloaded : .notDownloaded
                     loadedParakeetTranscriber = nil
+                    finishMeter(version.rawValue, error: error)
                 }
             }
         }
@@ -429,16 +442,7 @@ class ModelStateManager: ObservableObject {
         loadedParakeetTranscriber?.unloadModel()
         loadedParakeetTranscriber = nil
 
-        // Check if model files exist on disk before setting state
-        let modelName = parakeetVersion == .v2 ? "parakeet-tdt-0.6b-v2-coreml" : "parakeet-tdt-0.6b-v3-coreml"
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let modelPath = documentsPath.appendingPathComponent("FluidAudio").appendingPathComponent(modelName)
-
-        if FileManager.default.fileExists(atPath: modelPath.path) {
-            parakeetLoadingState = .downloaded
-        } else {
-            parakeetLoadingState = .notDownloaded
-        }
+        parakeetLoadingState = parakeetVersion.isDownloaded ? .downloaded : .notDownloaded
         print("Parakeet model unloaded")
     }
 
@@ -458,13 +462,17 @@ class ModelStateManager: ObservableObject {
         let isAlreadyDownloaded = FileManager.default.fileExists(atPath: modelPath.path)
 
         kokoroLoadingState = isAlreadyDownloaded ? .loading : .downloading
+        failures["kokoro"] = nil
+        if !isAlreadyDownloaded { startMeter("kokoro", bytes: ModelCatalog.kokoro.bytes) }
+        let progress = fluidProgress("kokoro")
 
         let task = Task { () -> Void in
             if Task.isCancelled { return }
 
             do {
                 let manager = KokoroTtsManager()
-                try await manager.initialize()
+                let models = try await TtsModels.download(progressHandler: progress)
+                try await manager.initialize(models: models)
 
                 if Task.isCancelled {
                     manager.cleanup()
@@ -483,6 +491,7 @@ class ModelStateManager: ObservableObject {
                 await MainActor.run {
                     self.loadedTtsManager = manager
                     self.kokoroLoadingState = .loaded
+                    self.finishMeter("kokoro")
                 }
 
                 print("Kokoro TTS model loaded successfully")
@@ -494,8 +503,9 @@ class ModelStateManager: ObservableObject {
                 }
 
                 await MainActor.run {
-                    kokoroLoadingState = .notDownloaded
+                    kokoroLoadingState = Self.kokoroFolder.hasContent ? .downloaded : .notDownloaded
                     loadedTtsManager = nil
+                    finishMeter("kokoro", error: error)
                 }
             }
         }
@@ -528,5 +538,77 @@ class ModelStateManager: ObservableObject {
             setLoadingState(for: model.name, state: .downloaded)
         }
         print("WhisperKit model unloaded")
+    }
+
+    // MARK: - WhisperKit download
+
+    /// Downloads a WhisperKit model, then checks it loads. Lives here, not in the view, so it survives switching pages.
+    func downloadWhisperModel(_ model: ModelInfo, bytes: Int64, thenUse: Bool) {
+        guard meters[model.name] == nil else { return }
+        startMeter(model.name, bytes: bytes)
+        setLoadingState(for: model.name, state: .downloading(progress: 0))
+        Task {
+            do {
+                _ = try await WhisperModelDownloader.downloadModel(from: model) { progress in
+                    let fraction = progress.fractionCompleted
+                    let finished = progress.isFinished
+                    Task { @MainActor in
+                        let manager = ModelStateManager.shared
+                        if finished { manager.meters[model.name]?.preparing() } else { manager.meters[model.name]?.update(fraction: fraction) }
+                    }
+                }
+                markModelAsDownloaded(model.name)
+                setLoadingState(for: model.name, state: .downloaded)
+                finishMeter(model.name)
+                if thenUse { use(whisper: model) }
+            } catch {
+                setLoadingState(for: model.name, state: .notDownloaded)
+                finishMeter(model.name, error: error)
+            }
+        }
+    }
+
+    func use(whisper model: ModelInfo) {
+        selectedEngine = .whisperKit
+        if selectedModel == model.name {
+            if loadedWhisperKit == nil { Task { _ = await loadModel(model.name) } }
+        } else {
+            selectedModel = model.name  // main.swift loads it
+        }
+    }
+
+    func use(parakeet version: ParakeetVersion) {
+        if selectedEngine == .parakeet, parakeetVersion == version, loadedParakeetTranscriber != nil { return }
+        if parakeetVersion != version { unloadParakeetModel() }
+        selectedEngine = .parakeet
+        parakeetVersion = version
+        Task { await loadParakeetModel() }
+    }
+
+    // MARK: - Deleting
+
+    static let kokoroFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/fluidaudio/Models/kokoro")
+    /// Left behind by older Murmur builds, which downloaded Parakeet v2 under its repo name.
+    static let oldParakeetFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("FluidAudio/parakeet-tdt-0.6b-v2-coreml")
+
+    func delete(parakeet version: ParakeetVersion) {
+        if parakeetVersion == version { unloadParakeetModel() }
+        try? FileManager.default.removeItem(at: version.folder)
+        refreshParakeetDownloadState()
+        if parakeetVersion == version { parakeetLoadingState = .notDownloaded }
+    }
+
+    func delete(whisper model: ModelInfo) {
+        if selectedModel == model.name { loadedWhisperKit = nil }
+        try? FileManager.default.removeItem(at: WhisperModelManager.shared.getModelPath(for: model.whisperKitModelName))
+        downloadedModels.remove(model.name)
+        setLoadingState(for: model.name, state: .notDownloaded)
+    }
+
+    func deleteKokoro() {
+        unloadKokoroTtsModel()
+        try? FileManager.default.removeItem(at: Self.kokoroFolder)
+        kokoroLoadingState = .notDownloaded
     }
 }

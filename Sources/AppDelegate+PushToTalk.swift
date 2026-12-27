@@ -116,7 +116,72 @@ extension AppDelegate {
                 onStop: { self.stopSTTPushToTalk() },
                 onReset: { self.resetRightOptionState() }
             )
+            syncHoldShortcuts()
         }
+    }
+
+    // MARK: - Space to go hands-free
+
+    func setupHandsFreeLockShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.space, modifiers: [.option]), for: .handsFreeLock)
+        KeyboardShortcuts.onKeyDown(for: .handsFreeLock) { [weak self] in
+            self?.lockHandsFree()
+        }
+        // onKeyDown registers the hotkey; it stays live only while a hold is in progress.
+        KeyboardShortcuts.disable(.handsFreeLock)
+        handsFreeLockRegistered = false
+    }
+
+    /// The hold hotkeys (Space, Return) are registered exactly while Right Option is held for a
+    /// recording, so a Carbon hotkey swallows the key (no stray character in the target app)
+    /// and Option+Space / Option+Return behave normally the rest of the time.
+    func syncHoldShortcuts() {
+        let holding = rightOptionState == .recording
+        let wantLock = holding && (UserDefaults.standard.object(forKey: "ptt.spaceToHandsFree") as? Bool ?? true)
+        if wantLock != handsFreeLockRegistered {
+            if wantLock { KeyboardShortcuts.enable(.handsFreeLock) } else { KeyboardShortcuts.disable(.handsFreeLock) }
+            handsFreeLockRegistered = wantLock
+        }
+        if holding != returnToggleRegistered {
+            if holding { KeyboardShortcuts.enable(.returnToggle) } else { KeyboardShortcuts.disable(.returnToggle) }
+            returnToggleRegistered = holding
+        }
+    }
+
+    func setupReturnToggleShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.return, modifiers: [.option]), for: .returnToggle)
+        KeyboardShortcuts.onKeyDown(for: .returnToggle) { [weak self] in
+            self?.toggleReturnForThisDictation()
+        }
+        KeyboardShortcuts.disable(.returnToggle)
+        returnToggleRegistered = false
+    }
+
+    /// Whether the dictation in progress would press Return, before any flip.
+    func usualSendReturn() -> Bool {
+        let global = UserDefaults.standard.object(forKey: "ptt.stt.sendReturn") as? Bool ?? true
+        let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
+        let mode = DictationModeStore.shared.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
+        return (mode?.autoEnter ?? .inherit).resolve(global: global)
+    }
+
+    private func toggleReturnForThisDictation() {
+        guard rightOptionState == .recording else { return }
+        let sends = !(sttReturnOverride ?? usualSendReturn())
+        sttReturnOverride = sends
+        audioOverlay?.viewModel.sendsReturn = sends
+        print("PTT: Return flipped for this dictation → \(sends ? "press" : "don't press") Return")
+        PTTTonePlayer.shared.playInterruptTone()
+    }
+
+    private func lockHandsFree() {
+        guard rightOptionState == .recording else { return }
+        print("PTT: Space pressed while holding → hands-free")
+        rightOptionState = .recordingToggle
+        // A later Option press stops the recording; it must come after this moment.
+        rightOptionHandsFreeArmedAt = ProcessInfo.processInfo.systemUptime
+        PTTTonePlayer.shared.playInterruptTone()
+        syncHoldShortcuts()
     }
 
     /// One run-loop turn, so a freshly-ordered-front overlay panel commits its
@@ -228,6 +293,7 @@ extension AppDelegate {
         rightOptionState = .idle
         rightOptionResetTimer?.invalidate()
         rightOptionResetTimer = nil
+        syncHoldShortcuts()
     }
 
     private func startOpenClawPushToTalk() {
@@ -383,21 +449,15 @@ extension AppDelegate {
             sttPushToTalkTargetWindow = overrideTargetWindow
             print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")")
         } else {
-            sttPushToTalkTargetApp = NSWorkspace.shared.frontmostApplication
-            // Capture the specific focused window via Accessibility API
-            if let app = sttPushToTalkTargetApp {
-                if let window = AXSafe.focusedWindow(pid: app.processIdentifier) {
-                    sttPushToTalkTargetWindow = window
-                    var titleValue: AnyObject?
-                    if AXUIElementCopyAttributeValue(sttPushToTalkTargetWindow!, kAXTitleAttribute as CFString, &titleValue) == .success {
-                        print("STT PTT: captured target window: \"\(titleValue as? String ?? "")\" in \(app.localizedName ?? "Unknown")")
-                    } else {
-                        print("STT PTT: captured target window (untitled) in \(app.localizedName ?? "Unknown")")
-                    }
-                } else {
-                    sttPushToTalkTargetWindow = nil
-                    print("STT PTT: captured target app: \(app.localizedName ?? "Unknown") (no focused window)")
-                }
+            captureFrontmostTarget()
+        }
+        sttPushToTalkTargetHost = nil
+        sttReturnOverride = nil
+        audioOverlay?.viewModel.sendsReturn = nil
+        if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
+            BrowserContext.fetchHost(for: app) { [weak self] host in
+                guard let self = self, self.sttStartGeneration == generation else { return }
+                self.sttPushToTalkTargetHost = host
             }
         }
         stopTranscriptionIndicator()
@@ -594,6 +654,15 @@ extension AppDelegate {
         print("STT PTT: released — stopping")
         PTTTonePlayer.shared.playStopTone()
         audioManager.toggleRecording()
+    }
+
+    /// Pin the paste target to the app and window in front when recording starts,
+    /// so switching apps while speaking doesn't move the paste (or the overlay's icon).
+    func captureFrontmostTarget() {
+        let app = NSWorkspace.shared.frontmostApplication
+        sttPushToTalkTargetApp = app
+        sttPushToTalkTargetWindow = app.flatMap { AXSafe.focusedWindow(pid: $0.processIdentifier) }
+        print("STT: target is \(app?.localizedName ?? "nothing") (\(sttPushToTalkTargetWindow == nil ? "no focused window" : "focused window pinned"))")
     }
 
     @discardableResult

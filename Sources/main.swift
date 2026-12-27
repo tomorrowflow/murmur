@@ -73,6 +73,13 @@ extension KeyboardShortcuts.Name {
     static let podcastToggle = Self("podcastToggle")
     static let draftEditing = Self("draftEditing")
     static let captureCall = Self("captureCall")
+    /// Option+Space while holding Right Option: keep recording after release.
+    /// Registered only for the length of a hold, so it never steals Option+Space otherwise.
+    static let handsFreeLock = Self("handsFreeLock")
+    /// Option+Return while holding Right Option: flip whether this dictation presses Return.
+    static let returnToggle = Self("returnToggle")
+    /// Command mode: hold (or tap to start/stop), speak an instruction for the selected text.
+    static let commandMode = Self("commandMode")
 }
 
 /// A single physical modifier-key event. The global and local event monitors can each deliver
@@ -98,8 +105,8 @@ enum OptionDoubleTapState {
 
 class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDelegate, OpenClawRecordingManagerDelegate, PodcastManagerDelegate, ReadAloudManagerDelegate, DraftEditingManagerDelegate, CallCaptureManagerDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem!
-    var settingsWindow: SettingsWindowController?
     private var unifiedWindow: UnifiedManagerWindow?
+    private var statsWindow: StatsWindow?
     private var historyWindow: TranscriptionHistoryWindow?
 
     private var displayTimer: Timer?
@@ -170,6 +177,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var sttPushToTalkStartTime: Date?
     var sttPushToTalkTargetApp: NSRunningApplication?
     var sttPushToTalkTargetWindow: AXUIElement?
+    /// Host of the browser tab in front when recording started, for website modes.
+    var sttPushToTalkTargetHost: String?
+    var handsFreeLockRegistered = false
+    var returnToggleRegistered = false
+    /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
+    var sttReturnOverride: Bool?
+    /// Command mode in progress: where the result goes and what it edits.
+    var commandSession: CommandSession?
+    /// When the command hotkey went down; a quick tap starts hands-free, a hold stops on release.
+    var commandKeyDownAt: TimeInterval?
     // Auto-record silence handling: when recording starts right after a Claude
     // recap (not when user triggered PTT manually), auto-cancel if the user
     // never speaks. Prevents the queue from stalling on an unanswered recap.
@@ -214,6 +231,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var callCaptureManager: CallCaptureManager?
     var callCaptureOverlay: CallCaptureOverlayWindow?
     var captureSubmenu: NSMenu?
+    var recapMenuItem: NSMenuItem?
+
+    static var recapsEnabled: Bool { UserDefaults.standard.object(forKey: "recap.enabled") as? Bool ?? true }
+
+    @objc func toggleRecaps() {
+        UserDefaults.standard.set(!Self.recapsEnabled, forKey: "recap.enabled")
+        NotificationCenter.default.post(name: .recapEnabledDidChange, object: nil)
+    }
     // Whether the current/last capture session should transcribe on stop.
     // Set at start time: HTTP uses the request's `transcribe`; hotkey/menu use
     // the `callCapture.autoTranscribe` default.
@@ -233,6 +258,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         // Ask for notification permission up front (bundled builds) so the
         // first error/status notification isn't dropped mid-authorization.
         AppNotifier.requestAuthorizationIfNeeded()
+        AudioDucker.shared.recoverAfterCrash()
+
+        // Live preview model: load in the background so the first dictation can show text.
+        if LiveTranscriber.isEnabled {
+            Task { await LiveTranscriber.shared.prepare() }
+        }
 
         // Check accessibility permissions (needed for paste via CGEvent)
         let trusted = AXIsProcessTrustedWithOptions(
@@ -265,6 +296,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         menu.addItem(openClawHintItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "View History...", action: #selector(showTranscriptionHistory), keyEquivalent: "h"))
+        menu.addItem(NSMenuItem(title: "Stats...", action: #selector(openStats), keyEquivalent: ""))
 
         // Capture Call submenu — repopulated on open via NSMenuDelegate.
         let captureItem = NSMenuItem(title: "Capture Call", action: nil, keyEquivalent: "")
@@ -274,9 +306,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         captureSubmenu = captureMenu
         menu.addItem(captureItem)
 
+        let recapItem = NSMenuItem(title: "Read Claude Code Recaps", action: #selector(toggleRecaps), keyEquivalent: "")
+        menu.addItem(recapItem)
+        recapMenuItem = recapItem
+
         menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
         self.openClawStatusMenuItem = openClawStatusItem
         self.openClawHintMenuItem = openClawHintItem
@@ -314,9 +351,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             // processing indicator is stopped and UI is reset.
             if !self.audioManager.isRecording {
                 self.stopTranscriptionIndicator()
+                // Same as push-to-talk: the overlay and the paste follow the app the
+                // recording started in, not whatever is in front when it ends.
+                self.audioOverlay?.viewModel.resetTarget()
+                self.captureFrontmostTarget()
             }
             self.audioManager.toggleRecording()
         }
+
+        setupHandsFreeLockShortcut()
+        setupReturnToggleShortcut()
+        setupCommandModeShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in
             self?.showTranscriptionHistory()
@@ -482,7 +527,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         if unifiedWindow == nil {
             unifiedWindow = UnifiedManagerWindow()
         }
-        unifiedWindow?.showWindow(tab: .general)
+        unifiedWindow?.showWindow()
+    }
+
+    @objc func openStats() {
+        if statsWindow == nil { statsWindow = StatsWindow() }
+        statsWindow?.show()
     }
 
     func showLaunchAtLoginPrompt() {

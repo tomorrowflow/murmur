@@ -60,6 +60,15 @@ let package = Package(
         .executable(
             name: "TestEngineGate",
             targets: ["TestEngineGate"]),
+        .executable(
+            name: "TestStreamingDictation",
+            targets: ["TestStreamingDictation"]),
+        .executable(
+            name: "TestTTSBench",
+            targets: ["TestTTSBench"]),
+        .executable(
+            name: "TestNeuTTS",
+            targets: ["TestNeuTTS"]),
         .library(
             name: "SharedModels",
             targets: ["SharedModels"])
@@ -67,7 +76,9 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "1.8.0"),
         .package(url: "https://github.com/argmaxinc/WhisperKit", from: "0.13.0"),
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.7.9")
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.7.9"),
+        // Git submodule. Build its framework once with ThirdParty/neutts/runtime/scripts/build_apple.sh (build.sh does it).
+        .package(name: "NeuTTS", path: "ThirdParty/neutts/runtime")
     ],
     targets: [
         .target(
@@ -75,7 +86,8 @@ let package = Package(
             path: "ObjCSupport"),
         .target(
             name: "SharedModels",
-            dependencies: ["WhisperKit", "FluidAudio", "ObjCExceptionCatcher"],
+            dependencies: ["WhisperKit", "FluidAudio", "ObjCExceptionCatcher",
+                           .product(name: "NeuTTS", package: "NeuTTS")],
             path: "SharedSources"),
         .executableTarget(
             name: "Murmur",
@@ -157,6 +169,19 @@ let package = Package(
             name: "TestEngineGate",
             dependencies: ["SharedModels"],
             path: "tests/test-engine-gate"),
+        .executableTarget(
+            name: "TestStreamingDictation",
+            dependencies: ["SharedModels", "FluidAudio"],
+            path: "tests/test-streaming-dictation"),
+        .executableTarget(
+            name: "TestTTSBench",
+            dependencies: ["FluidAudio"],
+            path: "tests/test-tts-bench"),
+        .executableTarget(
+            name: "TestNeuTTS",
+            dependencies: ["SharedModels"],
+            path: "tests/test-neutts"),
+        .executableTarget(name: "TestMicBleed", dependencies: ["SharedModels"], path: "tests/test-mic-bleed"),
         .testTarget(
             name: "SharedModelsTests",
             dependencies: ["SharedModels"],

@@ -9,6 +9,8 @@ struct OpenClawSettingsView: View {
     @StateObject private var viewModel = OpenClawSettingsViewModel()
     @State private var tokenVisible = false
     @State private var passwordVisible = false
+    @AppStorage("ptt.openClaw.interruptDuringTTS") private var interruptDuringTTS = true
+    @AppStorage("ptt.openClaw.autoRecordAfterTTS") private var autoRecordAfterTTS = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -66,6 +68,16 @@ struct OpenClawSettingsView: View {
                             .textFieldStyle(.roundedBorder)
                     }
                     .labelsHidden()
+                }
+
+                Section {
+                    Toggle("Interrupt OpenClaw while it speaks", isOn: $interruptDuringTTS)
+                    Toggle("Listen for a follow-up after each answer", isOn: $autoRecordAfterTTS)
+                } header: {
+                    Text("Conversation")
+                } footer: {
+                    Text("Talk to OpenClaw by double-tapping and holding Left Option (General). To interrupt, do the same while it speaks. A follow-up plays a short chirp and stops listening after a pause.")
+                        .font(.caption).foregroundColor(.secondary)
                 }
 
                 Section("Status") {
@@ -239,13 +251,5 @@ class OpenClawSettingsViewModel: ObservableObject {
             statusColor = .gray
             isPulsing = false
         }
-    }
-}
-
-class OpenClawSettingsViewController: NSViewController {
-    override func loadView() {
-        let hostingView = NSHostingView(rootView: OpenClawSettingsView())
-        hostingView.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
-        self.view = hostingView
     }
 }

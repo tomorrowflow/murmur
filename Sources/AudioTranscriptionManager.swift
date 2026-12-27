@@ -4,14 +4,21 @@ import WhisperKit
 import AppKit
 import SharedModels
 import CoreAudio
+import IOKit.pwr_mgt
 
 protocol AudioTranscriptionManagerDelegate: AnyObject {
     func audioLevelDidUpdate(db: Float)
     func transcriptionDidStart()
-    func transcriptionDidComplete(text: String)
+    func transcriptionDidComplete(text: String, audioDurationSeconds: Double)
     func transcriptionDidFail(error: String)
     func recordingWasCancelled()
     func recordingWasSkippedDueToSilence()
+    /// The live preview's latest partial transcript while recording.
+    func liveTranscriptDidUpdate(_ text: String)
+}
+
+extension AudioTranscriptionManagerDelegate {
+    func liveTranscriptDidUpdate(_ text: String) {}
 }
 
 class AudioTranscriptionManager {
@@ -33,6 +40,30 @@ class AudioTranscriptionManager {
     // Recording state
     var isRecording: Bool { recorder.isRecording }
     private var escapeKeyMonitor: Any?
+    /// Held while recording so the Mac doesn't sleep mid-dictation.
+    private var sleepAssertion: IOPMAssertionID = 0
+
+    private func holdSleepAssertion() {
+        guard sleepAssertion == 0, UserDefaults.standard.object(forKey: "stt.preventSleep") as? Bool ?? true else { return }
+        let ok = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "Murmur is recording dictation" as CFString,
+            &sleepAssertion
+        )
+        if ok != kIOReturnSuccess { sleepAssertion = 0 }
+    }
+
+    private func releaseSleepAssertion() {
+        guard sleepAssertion != 0 else { return }
+        IOPMAssertionRelease(sleepAssertion)
+        sleepAssertion = 0
+    }
+
+    /// "auto" or an ISO 639-1 code. English by default, which matches the old hard-coded value.
+    static var whisperLanguage: String {
+        UserDefaults.standard.string(forKey: "stt.language") ?? "en"
+    }
 
     /// Called once when the first audio buffer arrives after starting recording.
     /// Used to detect when Bluetooth mic profile switch is complete.
@@ -50,6 +81,7 @@ class AudioTranscriptionManager {
         recorder.onLevel = { [weak self] db in
             self?.delegate?.audioLevelDidUpdate(db: db)
         }
+        recorder.onSamples = { LiveTranscriber.shared.feed($0) }
         recorder.onBufferLimit = { [weak self] in
             print("⚠️ Audio buffer limit reached. Auto-stopping recording.")
             self?.stopRecording()
@@ -67,6 +99,8 @@ class AudioTranscriptionManager {
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
         removeEscapeKeyMonitor()
+        releaseSleepAssertion()
+        endLivePreview()
         delegate?.transcriptionDidFail(error: reason)
     }
 
@@ -132,6 +166,10 @@ class AudioTranscriptionManager {
             }
         }
 
+        holdSleepAssertion()
+        Task { @MainActor [weak self] in
+            LiveTranscriber.shared.begin { text in self?.delegate?.liveTranscriptDidUpdate(text) }
+        }
         let limit = maxBufferSamples
         let mode = AudioDuckMode.current
         if mode.ducksRecording {
@@ -152,6 +190,10 @@ class AudioTranscriptionManager {
         }
     }
 
+    private func endLivePreview() {
+        Task { @MainActor in LiveTranscriber.shared.end() }
+    }
+
     private func removeEscapeKeyMonitor() {
         if let monitor = escapeKeyMonitor {
             NSEvent.removeMonitor(monitor)
@@ -163,6 +205,8 @@ class AudioTranscriptionManager {
         // AppKit and playback state stay on main; the recorder serializes its teardown behind
         // any start still in flight, so releasing the key mid-warm-up still stops cleanly.
         removeEscapeKeyMonitor()
+        releaseSleepAssertion()
+        endLivePreview()
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
 
@@ -185,6 +229,8 @@ class AudioTranscriptionManager {
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
         removeEscapeKeyMonitor()
+        releaseSleepAssertion()
+        endLivePreview()
         recorder.cancel()
 
         print(asSilence ? "Recording cancelled \u{2014} silence timeout" : "Recording cancelled")
@@ -231,6 +277,15 @@ class AudioTranscriptionManager {
             // Reset the status bar icon when skipping quiet audio
             delegate?.recordingWasSkippedDueToSilence()
             return
+        }
+
+        // Long pauses and leading/trailing silence go before transcription: less to transcribe,
+        // fewer words made up from quiet stretches. History keeps the full recording length.
+        recordedSeconds = durationSeconds
+        let samples = UserDefaults.standard.object(forKey: Self.trimSilenceKey) as? Bool ?? true
+            ? SilenceTrimmer.trim(samples, sampleRate: sampleRate) : samples
+        if samples.count < Int(durationSeconds * sampleRate) {
+            print(String(format: "Silence trimmed: %.1fs → %.1fs", durationSeconds, Double(samples.count) / sampleRate))
         }
 
         // Start transcription
@@ -284,13 +339,14 @@ class AudioTranscriptionManager {
                     decodeOptions: DecodingOptions(
                         verbose: false,
                         task: .transcribe,
-                        language: "en",
+                        language: Self.whisperLanguage == "auto" ? nil : Self.whisperLanguage,
                         temperature: 0.0,
                         temperatureFallbackCount: 3,
                         sampleLength: 224,
                         topK: 5,
                         usePrefillPrompt: true,
                         usePrefillCache: true,
+                        detectLanguage: Self.whisperLanguage == "auto",
                         skipSpecialTokens: true,
                         withoutTimestamps: true,
                         clipTimestamps: [],
@@ -374,7 +430,7 @@ class AudioTranscriptionManager {
             return
         }
         if !transcription.isEmpty {
-            finishTranscription(transcription)
+            finishTranscription(transcription, durationSeconds: durationSeconds)
         } else {
             print("No transcription generated (possibly silence)")
             delegate?.recordingWasSkippedDueToSilence()
@@ -382,18 +438,15 @@ class AudioTranscriptionManager {
     }
 
     @MainActor
-    private func finishTranscription(_ rawText: String) {
-        var transcription = rawText
-        // Apply text replacements from config
-        transcription = TextReplacements.shared.processText(transcription)
+    static let trimSilenceKey = "stt.trimSilence"
+    /// Length of the recording as captured, before silence trimming.
+    private var recordedSeconds: Double = 0
 
+    private func finishTranscription(_ rawText: String, durationSeconds: Double) {
+        let transcription = TextReplacements.shared.processText(rawText)
         print("Transcription: \"\(transcription)\"")
-
-        // Save to history
-        TranscriptionHistory.shared.addEntry(transcription)
-
-        // Notify delegate
-        delegate?.transcriptionDidComplete(text: transcription)
+        // The delegate writes history once it knows the final (possibly refined) text.
+        delegate?.transcriptionDidComplete(text: transcription, audioDurationSeconds: max(durationSeconds, recordedSeconds))
     }
 
 }

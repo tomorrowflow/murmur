@@ -15,60 +15,16 @@ public enum ParakeetVersion: String, CaseIterable {
         }
     }
 
-    public var description: String {
-        switch self {
-        case .v2:
-            return "Fast and accurate, English-optimized"
-        case .v3:
-            return "Latest version, 25 European languages"
-        }
+    /// Where FluidAudio keeps this version: Documents/FluidAudio/<repo folder>, e.g. parakeet-tdt-0.6b-v3.
+    public var folder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("FluidAudio")
+            .appendingPathComponent(repo.folderName)
     }
 
-    public var size: String {
-        switch self {
-        case .v2:
-            return "~600MB"
-        case .v3:
-            return "~600MB"
-        }
-    }
+    private var repo: Repo { self == .v2 ? .parakeetV2 : .parakeet }
 
-    public var speed: String {
-        switch self {
-        case .v2:
-            return "~110x RTF"
-        case .v3:
-            return "~210x RTF"
-        }
-    }
-
-    public var accuracy: String {
-        switch self {
-        case .v2:
-            return "1.69% WER"
-        case .v3:
-            return "1.93% WER"
-        }
-    }
-
-    /// Accuracy as percentage (100 - WER) for display in AccuracyBar
-    public var accuracyPercent: String {
-        switch self {
-        case .v2:
-            return "98.31%"  // 100 - 1.69
-        case .v3:
-            return "98.07%"  // 100 - 1.93
-        }
-    }
-
-    public var languages: String {
-        switch self {
-        case .v2:
-            return "English"
-        case .v3:
-            return "25 languages"
-        }
-    }
+    public var isDownloaded: Bool { AsrModels.modelsExist(at: folder, version: asrModelVersion) }
 
     /// Convert to FluidAudio's AsrModelVersion
     var asrModelVersion: AsrModelVersion {
@@ -118,7 +74,7 @@ public class ParakeetTranscriber {
 
     /// Load a Parakeet model
     /// - Parameter version: The version of the model to load
-    public func loadModel(version: ParakeetVersion) async throws {
+    public func loadModel(version: ParakeetVersion, progress: DownloadUtils.ProgressHandler? = nil) async throws {
         loadingState = .downloading
         print("Loading Parakeet model: \(version.displayName)")
 
@@ -141,7 +97,8 @@ public class ParakeetTranscriber {
             // Load ASR models (will download if not present)
             let asrModels = try await AsrModels.load(
                 from: modelsDirectory,
-                version: version.asrModelVersion
+                version: version.asrModelVersion,
+                progressHandler: progress
             )
 
             // Load ASR models into the manager

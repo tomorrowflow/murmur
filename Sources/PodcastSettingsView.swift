@@ -370,11 +370,3 @@ class PodcastSettingsViewModel: NSObject, ObservableObject, AVAudioPlayerDelegat
         playingSpeaker = nil
     }
 }
-
-class PodcastSettingsViewController: NSViewController {
-    override func loadView() {
-        let hostingView = NSHostingView(rootView: PodcastSettingsView())
-        hostingView.frame = NSRect(x: 0, y: 0, width: 500, height: 450)
-        self.view = hostingView
-    }
-}

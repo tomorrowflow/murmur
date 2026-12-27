@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in); the rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so is removing filler sounds without the LLM (Settings → Dictation → Cleanup); the rest is open.
 
 ## Done: settings rework
 
@@ -32,7 +32,6 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 
 | Idea | Size | Why |
 |---|---|---|
-| **Remove filler sounds without the LLM**: um, uh, uhm, er, erm, mm, mmm, hmm, ähm, äh, öhm, ehm, including stretched forms (ummm) | small | The cleanup prompt removes them, but only when LLM cleanup runs, which is off by default. A word-boundary filter in SharedModels (like `Backtrack`) with a setting, removing the comma next to the filler and fixing the capital after it. Leave ambiguous words (like, so, well, mhm meaning yes) to the LLM. |
 | List the LLM server's models in Settings and warn when the chosen one stops answering | small | `minimax-m2.7:cloud` was retired on 9 Nov 2026 and every LLM feature failed silently for seven weeks. |
 | Context for each mode: selected text, clipboard, app name | medium | Makes "reply to this" work in Mail and Slack. |
 | Mode picker while recording | small | Override the mode once without changing settings. |

@@ -176,10 +176,9 @@ extension AppDelegate {
 
         // "Scratch that" drops the sentence before it, without needing the LLM.
         let dictionary = PersonalDictionaryStore.shared.entries
-        let backtracked = UserDefaults.standard.object(forKey: Self.backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
-        let spoken = PersonalDictionary.applyWords(backtracked, entries: dictionary)
+        let spoken = PersonalDictionary.applyWords(Self.withoutFillersAndTakeBacks(text), entries: dictionary)
         if spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !text.isEmpty {
-            print("Dictation: everything was taken back with \"scratch that\" — nothing to paste")
+            print("Dictation: only filler sounds or taken back with \"scratch that\" — nothing to paste")
             drainRecapQueueIfIdle()
             return
         }
@@ -215,6 +214,14 @@ extension AppDelegate {
     }
 
     static let backtrackKey = "dictation.backtrack"
+    static let removeFillersKey = "dictation.removeFillers"
+
+    /// The transcript after "scratch that" and with um/uh/ähm removed, each if turned on.
+    static func withoutFillersAndTakeBacks(_ text: String) -> String {
+        let defaults = UserDefaults.standard
+        let backtracked = defaults.object(forKey: backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
+        return defaults.object(forKey: removeFillersKey) as? Bool ?? true ? FillerWords.remove(backtracked) : backtracked
+    }
     static let translateToKey = "dictation.translateTo"
 
     /// Everything about one finished dictation that delivery and history need.

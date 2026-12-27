@@ -13,6 +13,7 @@ struct DictationSettingsView: View {
     @AppStorage("ptt.autoStopAfterSilence") private var autoStopAfterSilence = false
     @AppStorage("ptt.silenceTimeoutSeconds") private var silenceTimeoutSeconds: Double = 5.0
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
+    @AppStorage(AppDelegate.removeFillersKey) private var removeFillers = true
     @AppStorage(AppDelegate.translateToKey) private var translateTo = ""
     @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
     @AppStorage(DictationModeStore.instructionsKey) private var userInstructions = ""
@@ -83,6 +84,7 @@ struct DictationSettingsView: View {
 
             Section {
                 Toggle("Say \u{201C}scratch that\u{201D} to drop the sentence before it", isOn: $backtrack)
+                Toggle("Remove um, uh, hmm and \u{00E4}hm", isOn: $removeFillers)
                 Toggle("Clean up dictations longer than 5 seconds with the LLM", isOn: $promptRefinement)
                 labeledEditor("Instructions for every cleanup", text: $userInstructions,
                               placeholder: "e.g. Use British English. Write numbers as digits.")
@@ -91,7 +93,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Cleanup")
             } footer: {
-                caption("Cleanup runs through the LLM from Accounts when a mode matches, a translation is set, or the long-dictation cleanup is on. It removes filler words, fixes punctuation and follows your instructions.")
+                caption("Filler sounds are removed on this Mac, without the LLM; words that can mean something, like \u{201C}so\u{201D} or \u{201C}mhm\u{201D}, stay. The LLM cleanup from Accounts runs when a mode matches, a translation is set, or the long-dictation cleanup is on. It also removes filler words, fixes punctuation and follows your instructions.")
             }
 
             Section {

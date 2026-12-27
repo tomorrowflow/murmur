@@ -45,3 +45,24 @@ final class LLMClientNetworkTests: XCTestCase {
         await fulfillment(of: [posted], timeout: 5)
     }
 }
+
+/// Runs the cleanup prompt with context on the LLM server on this Mac. MURMUR_NETWORK_TESTS=1.
+final class DictationContextNetworkTests: XCTestCase {
+    func testContextHelpsSpellingButIsNotCopiedIntoTheReply() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MURMUR_NETWORK_TESTS"] == "1")
+        UserDefaults.standard.set("http://localhost:11434", forKey: "readAloud.ollamaURL")
+        UserDefaults.standard.set(ProcessInfo.processInfo.environment["MURMUR_LLM_MODEL"] ?? "deepseek-v4.1-flash:cloud",
+                                  forKey: "readAloud.ollamaModel")
+        var mode = DictationMode(name: "Email", instructions: "Email. Courteous, semi-formal tone.")
+        mode.includeSelection = true
+        let context = DictationContext(appName: "Mail", windowTitle: "Re: Budget for Q1 – Siobhan Ní Bhriain",
+                                       selection: "Hi, can you send the Q1 numbers by Friday? Thanks, Siobhan")
+        let system = DictationPrompt.system(mode: mode, userInstructions: "", aboutMe: "", context: context)
+        let output = try await LLMClient().chat(
+            system: system, user: DictationPrompt.user(transcript: "hi shivon um sure I'll send them on thursday"))
+        print("LLM output: \(output)")
+        XCTAssertTrue(output.contains("Siobhan"), "the selection should fix the name's spelling")
+        XCTAssertFalse(output.localizedCaseInsensitiveContains("Friday"), "nothing from the selection is copied in")
+        XCTAssertTrue(output.localizedCaseInsensitiveContains("Thursday"))
+    }
+}

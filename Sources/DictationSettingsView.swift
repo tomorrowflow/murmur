@@ -124,7 +124,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Modes")
             } footer: {
-                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation.")
+                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation. With the cleanup, the LLM also gets the app\u{2019}s name and the window title (the page title in a browser); the selected text and the clipboard only for modes that turn them on.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
@@ -207,6 +207,10 @@ private struct ModeEditor: View {
                     Text("Don't translate").tag("")
                     ForEach(DictationSettingsView.translationLanguages, id: \.self) { Text($0).tag($0) }
                 }
+                Toggle("Give the cleanup the selected text", isOn: Binding(
+                    get: { mode.includeSelection == true }, set: { mode.includeSelection = $0 }))
+                Toggle("Give the cleanup the clipboard", isOn: Binding(
+                    get: { mode.includeClipboard == true }, set: { mode.includeClipboard = $0 }))
                 Picker("Press Return after pasting", selection: $mode.autoEnter) {
                     Text("Use global setting").tag(AutoEnter.inherit)
                     Text("Always").tag(AutoEnter.on)

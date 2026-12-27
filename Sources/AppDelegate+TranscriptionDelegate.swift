@@ -164,6 +164,8 @@ extension AppDelegate {
         sttReturnOverride = nil
         let modeOverride = sttModeOverride
         sttModeOverride = nil
+        let context = sttContext
+        sttContext = nil
         sttPushToTalkActive = false
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
@@ -213,7 +215,7 @@ extension AppDelegate {
         if mode != nil || translateTo != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
             refineAndDeliver(dictation, translating: translateTo, system: DictationPrompt.system(
                 mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
-                vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo
+                vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo, context: context
             ))
         } else {
             deliver(dictation, finalText: spoken)

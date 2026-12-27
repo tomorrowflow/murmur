@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails) and the mode picker while recording (Option+Tab); the rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab) and context for the cleanup (app, window or page title, and per mode the selection and clipboard); the rest is open.
 
 ## Done: settings rework
 
@@ -32,10 +32,8 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 
 | Idea | Size | Why |
 |---|---|---|
-| Context for each mode: selected text, clipboard, app name | medium | Makes "reply to this" work in Mail and Slack. |
 | Feed dictionary words into Parakeet (FluidAudio CustomVocabulary, CTC keyword spotting) | medium | Fixes misheard names at the source instead of with find-and-replace. Needs an extra model. |
 | "Add to Murmur Dictionary" in the Services menu; move `config.json` replacements into the Dictionary tab | small | The dictionary lives in two places today. |
-| Page title as context for the cleanup | small | The website already picks the mode. |
 | A different speech model and LLM for each mode | medium | |
 | Paste Nemotron's live text directly, skipping Parakeet | small | Only after checking Nemotron's accuracy on real dictations. |
 

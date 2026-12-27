@@ -186,6 +186,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var modeCycleRegistered = false
     /// The mode picked with Option+Tab for the dictation in progress; nil follows the app.
     var sttModeOverride: ModeOverride?
+    /// App, window title and (for modes that want them) selection and clipboard, read at the start.
+    var sttContext: DictationContext?
     /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
     var sttReturnOverride: Bool?
     /// Command mode in progress: where the result goes and what it edits.
@@ -362,6 +364,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
                 // recording started in, not whatever is in front when it ends.
                 self.audioOverlay?.viewModel.resetTarget()
                 self.captureFrontmostTarget()
+                self.sttContext = self.captureDictationContext()
             }
             self.audioManager.toggleRecording()
         }

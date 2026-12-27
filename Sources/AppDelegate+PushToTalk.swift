@@ -494,6 +494,7 @@ extension AppDelegate {
         sttPushToTalkTargetHost = nil
         sttReturnOverride = nil
         sttModeOverride = nil
+        sttContext = captureDictationContext()
         audioOverlay?.viewModel.sendsReturn = nil
         if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
             BrowserContext.fetchHost(for: app) { [weak self] host in
@@ -704,6 +705,25 @@ extension AppDelegate {
         sttPushToTalkTargetApp = app
         sttPushToTalkTargetWindow = app.flatMap { AXSafe.focusedWindow(pid: $0.processIdentifier) }
         print("STT: target is \(app?.localizedName ?? "nothing") (\(sttPushToTalkTargetWindow == nil ? "no focused window" : "focused window pinned"))")
+    }
+
+    /// What the cleanup may know about where the dictation goes, read now, before the
+    /// paste changes the clipboard. Selection and clipboard are read only when an enabled
+    /// mode uses them, and only from the app in front (a recap reply's target may be hidden).
+    func captureDictationContext() -> DictationContext {
+        let app = sttPushToTalkTargetApp
+        var context = DictationContext(
+            appName: app?.localizedName,
+            windowTitle: sttPushToTalkTargetWindow.flatMap(Self.axTitle))
+        let modes = DictationModeStore.shared.modes.filter(\.enabled)
+        let inFront = app != nil && app?.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if inFront, modes.contains(where: { $0.includeSelection == true }) {
+            context.selection = getSelectedTextViaAccessibility()
+        }
+        if modes.contains(where: { $0.includeClipboard == true }) {
+            context.clipboard = NSPasteboard.general.string(forType: .string)
+        }
+        return context
     }
 
     @discardableResult

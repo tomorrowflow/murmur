@@ -189,7 +189,7 @@ extension AppDelegate {
         AXSafe.focusedWindow(pid: pid)
     }
 
-    private static func axTitle(_ el: AXUIElement) -> String? {
+    static func axTitle(_ el: AXUIElement) -> String? {
         var raw: AnyObject?
         guard AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &raw) == .success else { return nil }
         return raw as? String

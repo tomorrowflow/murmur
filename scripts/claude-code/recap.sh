@@ -41,8 +41,12 @@ while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
     [ -z "$pid" ] && break
 done
 
-PAYLOAD=$(jq -n --arg text "$MSG" --arg pids "$ancestors" \
-    '{text: $text, autoRecordAfter: true, sourcePids: $pids}')
+# Inside tmux, name the session: over ssh the process IDs mean nothing to Murmur,
+# but it can find the Rex pane rsess labelled "SESSION@HOST".
+TMUX_SESSION=""
+[ -n "${TMUX:-}" ] && TMUX_SESSION=$(tmux display-message -p -t "${TMUX_PANE:-}" '#S' 2>/dev/null)
+PAYLOAD=$(jq -n --arg text "$MSG" --arg pids "$ancestors" --arg tmux "$TMUX_SESSION" \
+    '{text: $text, autoRecordAfter: true, sourcePids: $pids, tmuxSession: $tmux}')
 
 # Murmur acknowledges as soon as it has received the text (202); TTS
 # preprocessing and playback happen asynchronously on its side, so the

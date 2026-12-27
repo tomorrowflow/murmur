@@ -34,6 +34,7 @@ extension AppDelegate {
         pendingAutoRecordAfterReadAloud = false
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         readAloudManager?.stop()
         readAloudOverlay?.dismissNow()
         readAloudManager = nil
@@ -291,11 +292,14 @@ extension AppDelegate {
             stopWaveformAnimation()
             let targetApp = recapTargetApp
             let targetWindow = recapTargetWindow
+            let targetRexPane = recapTargetRexPane
             recapTargetApp = nil
             recapTargetWindow = nil
+            recapTargetRexPane = nil
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                self.startSTTPushToTalk(overrideTargetApp: targetApp, overrideTargetWindow: targetWindow, isAutoRecordAfterRecap: true)
+                self.startSTTPushToTalk(overrideTargetApp: targetApp, overrideTargetWindow: targetWindow,
+                                        overrideRexPane: targetRexPane, isAutoRecordAfterRecap: true)
                 self.rightOptionState = .recordingToggle
             }
             return

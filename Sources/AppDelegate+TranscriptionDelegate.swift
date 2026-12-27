@@ -159,6 +159,7 @@ extension AppDelegate {
         let promptRefinementEnabled = UserDefaults.standard.bool(forKey: "ptt.stt.promptRefinement")
         let targetApp = sttPushToTalkTargetApp
         let targetWindow = sttPushToTalkTargetWindow
+        let targetRexPane = sttPushToTalkTargetRexPane
         let targetHost = targetApp == nil ? nil : sttPushToTalkTargetHost
         let returnOverride = sttPushToTalkActive ? sttReturnOverride : nil
         sttReturnOverride = nil
@@ -170,6 +171,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         sttPushToTalkTargetHost = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
@@ -204,6 +206,7 @@ extension AppDelegate {
             targetApp: targetApp,
             destinationApp: destinationApp,
             targetWindow: targetWindow,
+            rexPane: targetRexPane,
             sendReturn: returnOverride ?? (mode?.autoEnter ?? .inherit).resolve(global: globalSendReturn)
         )
         if let mode { print("Dictation mode: \(mode.name) (app=\(destinationApp?.bundleIdentifier ?? "-"), host=\(targetHost ?? "-"))") }
@@ -244,14 +247,39 @@ extension AppDelegate {
         let targetApp: NSRunningApplication?
         let destinationApp: NSRunningApplication?
         let targetWindow: AXUIElement?
+        /// Set when the text goes into a Rex pane, typed in the background.
+        let rexPane: RexPane?
         let sendReturn: Bool
+    }
+
+    /// Types into the Rex pane without bringing it forward; pastes the usual way if Rex
+    /// refuses. If Rex is in front, the pane also gets focus so the text is in view.
+    private func typeIntoRexPane(_ text: String, pane: RexPane, d: Dictation) {
+        let rexInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == RexBridge.bundleID
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let typed = RexBridge.type(text, into: pane, pressReturn: d.sendReturn)
+            if typed && rexInFront { RexBridge.focus(pane) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if typed {
+                    print("Dictation: typed into Rex pane \(Self.rexPaneDetail(pane)) in the background")
+                } else {
+                    print("Dictation: Rex refused, pasting instead")
+                    self.pasteTextIntoApp(text, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+                }
+            }
+        }
     }
 
     private func deliver(_ d: Dictation, finalText cleaned: String) {
         // Snippets last, so the cleanup can't reword the inserted text.
         let finalText = PersonalDictionary.applySnippets(cleaned, entries: PersonalDictionaryStore.shared.entries)
         audioOverlay?.dismiss()
-        pasteTextIntoApp(finalText, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+        if let pane = d.rexPane {
+            typeIntoRexPane(finalText, pane: pane, d: d)
+        } else {
+            pasteTextIntoApp(finalText, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+        }
         showTranscriptionNotification(finalText)
         // A sent message is gone from the field; only unsent text can be corrected and learned from.
         if !d.sendReturn { CorrectionWatcher.watch(pasted: finalText, in: d.targetApp ?? d.destinationApp) }
@@ -354,6 +382,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttSilenceTimeoutTimer?.invalidate()
         sttSilenceTimeoutTimer = nil
@@ -368,6 +397,7 @@ extension AppDelegate {
 
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }
@@ -390,6 +420,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
         sttSilenceTimeoutTimer?.invalidate()
@@ -414,6 +445,7 @@ extension AppDelegate {
         // next queued recap proceed.
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }
@@ -437,6 +469,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
         sttSilenceTimeoutTimer?.invalidate()
@@ -463,6 +496,7 @@ extension AppDelegate {
 
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }

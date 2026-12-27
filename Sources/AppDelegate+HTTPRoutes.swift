@@ -294,8 +294,20 @@ extension AppDelegate {
                 .split(separator: ",")
                 .compactMap { pid_t($0) } ?? []
 
+            // A Claude Code on another machine, in tmux, in a Rex pane: its process IDs mean
+            // nothing here, so the hook sends the tmux session and Murmur finds the pane
+            // rsess opened for it ("SESSION@HOST"). The reply is typed into that pane.
+            let tmuxSession = (json["tmuxSession"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+            let rexPane = autoRecord && !tmuxSession.isEmpty ? RexBridge.pane(forTmuxSession: tmuxSession) : nil
+            if !tmuxSession.isEmpty {
+                NSLog("Recap: tmux session \(tmuxSession) → \(rexPane.map { "Rex pane \($0.label)" } ?? "no Rex pane")")
+            }
+
             let (capturedApp, capturedWindow): (NSRunningApplication?, AXUIElement?) = await MainActor.run {
                 guard autoRecord else { return (nil, nil) }
+                if rexPane != nil {
+                    return (NSRunningApplication.runningApplications(withBundleIdentifier: RexBridge.bundleID).first, nil)
+                }
 
                 let ownPid = ProcessInfo.processInfo.processIdentifier
                 let resolved = Self.terminalApp(inAncestors: sourcePids.filter { $0 != ownPid })
@@ -360,7 +372,8 @@ extension AppDelegate {
                         text: text,
                         autoRecordAfter: autoRecord,
                         targetApp: capturedApp,
-                        targetWindow: capturedWindow
+                        targetWindow: capturedWindow,
+                        rexPane: rexPane
                     )
                     self.recapQueue.append(entry)
                     NSLog("Recap: enqueued (queue depth: \(self.recapQueue.count))")
@@ -482,6 +495,7 @@ extension AppDelegate {
                 self.pendingAutoRecordAfterReadAloud = false
                 self.recapTargetApp = nil
                 self.recapTargetWindow = nil
+                self.recapTargetRexPane = nil
                 self.sttAutoRecordAfterRecap = false
                 self.sttSilenceTimeoutTimer?.invalidate()
                 self.sttSilenceTimeoutTimer = nil

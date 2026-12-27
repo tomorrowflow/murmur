@@ -179,6 +179,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var sttPushToTalkStartTime: Date?
     var sttPushToTalkTargetApp: NSRunningApplication?
     var sttPushToTalkTargetWindow: AXUIElement?
+    /// A Rex pane to type into in the background instead of pasting into the window.
+    var sttPushToTalkTargetRexPane: RexPane?
     /// Host of the browser tab in front when recording started, for website modes.
     var sttPushToTalkTargetHost: String?
     var handsFreeLockRegistered = false
@@ -218,6 +220,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var pendingAutoRecordAfterReadAloud = false
     var recapTargetApp: NSRunningApplication?
     var recapTargetWindow: AXUIElement?
+    var recapTargetRexPane: RexPane?
 
     // FIFO queue for Claude Code recap requests arriving via /api/v1/read-aloud.
     // Audio device is single-user: TTS → STT → paste for one recap runs to
@@ -228,6 +231,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         let autoRecordAfter: Bool
         let targetApp: NSRunningApplication?
         let targetWindow: AXUIElement?
+        let rexPane: RexPane?
     }
     var recapQueue: [QueuedRecap] = []
     var draftEditingManager: DraftEditingManager?

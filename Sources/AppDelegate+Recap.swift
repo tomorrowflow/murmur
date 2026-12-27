@@ -38,6 +38,7 @@ extension AppDelegate {
             pendingAutoRecordAfterReadAloud = head.autoRecordAfter
             recapTargetApp = head.targetApp
             recapTargetWindow = head.targetWindow
+            recapTargetRexPane = head.rexPane
             startReadAloudWithText(head.text, skipTranslation: true, sourceAppOverride: head.targetApp, feature: .recaps)
             return
         }

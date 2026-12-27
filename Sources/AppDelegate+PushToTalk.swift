@@ -444,7 +444,8 @@ extension AppDelegate {
         recordingManager.toggleRecording()
     }
 
-    func startSTTPushToTalk(overrideTargetApp: NSRunningApplication? = nil, overrideTargetWindow: AXUIElement? = nil, isAutoRecordAfterRecap: Bool = false) {
+    func startSTTPushToTalk(overrideTargetApp: NSRunningApplication? = nil, overrideTargetWindow: AXUIElement? = nil,
+                            overrideRexPane: RexPane? = nil, isAutoRecordAfterRecap: Bool = false) {
         if openClawRecordingManager?.isRecording == true || openClawRecordingManager?.isProcessing == true {
             print("STT PTT: blocked - OpenClaw recording is active")
             DispatchQueue.main.async { self.resetRightOptionState() }
@@ -460,6 +461,7 @@ extension AppDelegate {
             pendingAutoRecordAfterReadAloud = false
             recapTargetApp = nil
             recapTargetWindow = nil
+            recapTargetRexPane = nil
             readAloudManager?.stop()
             readAloudOverlay?.dismissNow()
             readAloudManager = nil
@@ -487,7 +489,8 @@ extension AppDelegate {
         if let app = overrideTargetApp {
             sttPushToTalkTargetApp = app
             sttPushToTalkTargetWindow = overrideTargetWindow
-            print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")")
+            sttPushToTalkTargetRexPane = overrideRexPane
+            print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")\(overrideRexPane.map { ", Rex pane \($0.label)" } ?? "")")
         } else {
             captureFrontmostTarget()
         }
@@ -589,7 +592,7 @@ extension AppDelegate {
         overlay.viewModel.populateTargetOnce(
             icon: sttPushToTalkTargetApp?.icon,
             name: sttPushToTalkTargetApp?.localizedName,
-            windowDetail: Self.targetWindowDetail(for: sttPushToTalkTargetWindow)
+            windowDetail: sttPushToTalkTargetRexPane.map(Self.rexPaneDetail) ?? Self.targetWindowDetail(for: sttPushToTalkTargetWindow)
         )
         overlay.show(state: state)
     }
@@ -683,6 +686,7 @@ extension AppDelegate {
             sttPushToTalkStartTime = nil
             sttPushToTalkTargetApp = nil
             sttPushToTalkTargetWindow = nil
+            sttPushToTalkTargetRexPane = nil
             sttAutoRecordAfterRecap = false
             bluetoothWarmingUp = false
             audioOverlay?.dismiss()
@@ -704,7 +708,29 @@ extension AppDelegate {
         let app = NSWorkspace.shared.frontmostApplication
         sttPushToTalkTargetApp = app
         sttPushToTalkTargetWindow = app.flatMap { AXSafe.focusedWindow(pid: $0.processIdentifier) }
+        sttPushToTalkTargetRexPane = nil
         print("STT: target is \(app?.localizedName ?? "nothing") (\(sttPushToTalkTargetWindow == nil ? "no focused window" : "focused window pinned"))")
+        if app?.bundleIdentifier == RexBridge.bundleID { pinFocusedRexPane() }
+    }
+
+    /// In Rex, pin the pane being typed in, so the text goes there in the background even
+    /// if another tab or app is in front by the time it's ready.
+    private func pinFocusedRexPane() {
+        let generation = sttStartGeneration
+        let windowTitle = sttPushToTalkTargetWindow.flatMap(Self.axTitle)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pane = RexBridge.focusedPane(windowTitle: windowTitle)
+            DispatchQueue.main.async {
+                guard let self, let pane, self.sttStartGeneration == generation,
+                      self.sttPushToTalkTargetApp?.bundleIdentifier == RexBridge.bundleID else { return }
+                self.sttPushToTalkTargetRexPane = pane
+                self.audioOverlay?.viewModel.targetWindowDetail = Self.rexPaneDetail(pane)
+            }
+        }
+    }
+
+    static func rexPaneDetail(_ pane: RexPane) -> String {
+        pane.label.isEmpty || pane.label == "shell" ? pane.title : pane.label
     }
 
     /// What the cleanup may know about where the dictation goes, read now, before the

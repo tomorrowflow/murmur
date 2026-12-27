@@ -346,7 +346,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         do {
             // Serialize shared-model access with background call transcription.
             var text = try await TranscriptionEngineGate.shared.run {
-                try await transcriber.transcribe(audioSamples: samples)
+                try await transcriber.transcribe(audioSamples: samples, vocabulary: VocabularyBooster.dictionaryTerms)
             }
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {

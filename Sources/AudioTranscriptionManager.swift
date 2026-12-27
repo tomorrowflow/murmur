@@ -409,7 +409,7 @@ class AudioTranscriptionManager {
         do {
             // Serialize shared-model access with background call transcription.
             let transcription = try await TranscriptionEngineGate.shared.run {
-                try await transcriber.transcribe(audioSamples: paddedBuffer)
+                try await transcriber.transcribe(audioSamples: paddedBuffer, vocabulary: VocabularyBooster.dictionaryTerms)
             }
             isTranscribing = false
             handleTranscriptionResult(transcription, samples: samples)

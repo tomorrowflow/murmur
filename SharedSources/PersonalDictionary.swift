@@ -68,6 +68,15 @@ public enum PersonalDictionary {
         return onlyStartsSentence ? !aCaps : aCaps
     }
 
+    /// The words for Parakeet to listen for: each written form with the misheard forms that map to it.
+    public static func boostTerms(_ entries: [DictionaryEntry]) -> [VocabularyBooster.Term] {
+        let words = entries.filter { $0.kind == .word && !$0.written.isEmpty }
+        let grouped = Dictionary(grouping: words, by: \.written)
+        return grouped.keys.sorted().map { written in
+            VocabularyBooster.Term(written: written, misheard: grouped[written]!.map(\.spoken).filter { !$0.isEmpty })
+        }
+    }
+
     /// Spellings the cleanup model should keep exactly.
     public static func vocabulary(_ entries: [DictionaryEntry]) -> [String] {
         Array(Set(entries.filter { $0.kind == .word }.map(\.written))).sorted()

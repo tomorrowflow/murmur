@@ -97,6 +97,8 @@ struct DictionarySettingsView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
 
+            ParakeetBoostSection()
+
             Section {
                 Toggle("Learn from corrections I make after pasting", isOn: $learn)
             } footer: {
@@ -132,4 +134,60 @@ struct DictionarySettingsView: View {
 
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespaces) }
+}
+
+/// Settings → Dictionary: let Parakeet listen for the Dictionary's words (extra ~100 MB model).
+private struct ParakeetBoostSection: View {
+    @AppStorage(VocabularyBooster.enabledKey) private var enabled = true
+    @State private var downloaded = VocabularyBooster.isDownloaded
+    @State private var downloading = false
+    @State private var failure: String?
+
+    var body: some View {
+        Section {
+            HStack {
+                Toggle("Listen for these words while transcribing", isOn: $enabled)
+                    .disabled(!downloaded)
+                Spacer()
+                if downloading {
+                    ProgressView().controlSize(.small)
+                    Text("Downloading about 100 MB\u{2026}").font(.caption).foregroundColor(.secondary)
+                } else if downloaded {
+                    Button("Delete Model", role: .destructive) { delete() }
+                } else {
+                    Button("Download (100 MB)") { download() }
+                }
+            }
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Recognition")
+        } footer: {
+            Text("A small second model listens for each word in the list and fixes Parakeet\u{2019}s spelling from the audio, even for mishearings you never added (\u{201C}Nematrin\u{201D} \u{2192} Nemotron). It's trained on English, adds a moment to each dictation, and works with Parakeet only, not WhisperKit.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    private func download() {
+        downloading = true
+        failure = nil
+        Task {
+            do {
+                try await VocabularyBooster.shared.download()
+            } catch {
+                failure = "Download failed: \(error.localizedDescription)"
+            }
+            downloading = false
+            downloaded = VocabularyBooster.isDownloaded
+        }
+    }
+
+    private func delete() {
+        Task {
+            await VocabularyBooster.shared.unload()
+            try? FileManager.default.removeItem(at: VocabularyBooster.modelFolder)
+            downloaded = VocabularyBooster.isDownloaded
+        }
+    }
 }

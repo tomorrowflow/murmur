@@ -449,22 +449,7 @@ extension AppDelegate {
             sttPushToTalkTargetWindow = overrideTargetWindow
             print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")")
         } else {
-            sttPushToTalkTargetApp = NSWorkspace.shared.frontmostApplication
-            // Capture the specific focused window via Accessibility API
-            if let app = sttPushToTalkTargetApp {
-                if let window = AXSafe.focusedWindow(pid: app.processIdentifier) {
-                    sttPushToTalkTargetWindow = window
-                    var titleValue: AnyObject?
-                    if AXUIElementCopyAttributeValue(sttPushToTalkTargetWindow!, kAXTitleAttribute as CFString, &titleValue) == .success {
-                        print("STT PTT: captured target window: \"\(titleValue as? String ?? "")\" in \(app.localizedName ?? "Unknown")")
-                    } else {
-                        print("STT PTT: captured target window (untitled) in \(app.localizedName ?? "Unknown")")
-                    }
-                } else {
-                    sttPushToTalkTargetWindow = nil
-                    print("STT PTT: captured target app: \(app.localizedName ?? "Unknown") (no focused window)")
-                }
-            }
+            captureFrontmostTarget()
         }
         sttPushToTalkTargetHost = nil
         sttReturnOverride = nil
@@ -669,6 +654,15 @@ extension AppDelegate {
         print("STT PTT: released — stopping")
         PTTTonePlayer.shared.playStopTone()
         audioManager.toggleRecording()
+    }
+
+    /// Pin the paste target to the app and window in front when recording starts,
+    /// so switching apps while speaking doesn't move the paste (or the overlay's icon).
+    func captureFrontmostTarget() {
+        let app = NSWorkspace.shared.frontmostApplication
+        sttPushToTalkTargetApp = app
+        sttPushToTalkTargetWindow = app.flatMap { AXSafe.focusedWindow(pid: $0.processIdentifier) }
+        print("STT: target is \(app?.localizedName ?? "nothing") (\(sttPushToTalkTargetWindow == nil ? "no focused window" : "focused window pinned"))")
     }
 
     @discardableResult

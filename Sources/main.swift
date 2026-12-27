@@ -351,6 +351,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             // processing indicator is stopped and UI is reset.
             if !self.audioManager.isRecording {
                 self.stopTranscriptionIndicator()
+                // Same as push-to-talk: the overlay and the paste follow the app the
+                // recording started in, not whatever is in front when it ends.
+                self.audioOverlay?.viewModel.resetTarget()
+                self.captureFrontmostTarget()
             }
             self.audioManager.toggleRecording()
         }

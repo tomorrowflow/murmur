@@ -298,17 +298,7 @@ extension AppDelegate {
                 guard autoRecord else { return (nil, nil) }
 
                 let ownPid = ProcessInfo.processInfo.processIdentifier
-                var resolved: NSRunningApplication? = nil
-                for pid in sourcePids {
-                    if pid == ownPid { continue }
-                    guard let app = NSRunningApplication(processIdentifier: pid) else { continue }
-                    // .regular = normal Dock app. Shells / CLI tools typically
-                    // return .prohibited or nil, which we skip.
-                    if app.activationPolicy == .regular {
-                        resolved = app
-                        break
-                    }
-                }
+                let resolved = Self.terminalApp(inAncestors: sourcePids.filter { $0 != ownPid })
 
                 let app = resolved ?? NSWorkspace.shared.frontmostApplication
                 guard let app = app else { return (nil, nil) }

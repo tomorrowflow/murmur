@@ -73,6 +73,38 @@ extension AppDelegate {
     /// before reaching the terminal app itself, since terminal apps and
     /// processes above them (login, launchd) live in the user's home and
     /// would give the wrong cwd for window matching.
+    /// The Dock app among a hook's ancestor processes: the terminal Claude Code runs in.
+    ///
+    /// Some terminals start their shells from a background helper, not from the app
+    /// itself: Rex runs them under "Rex Server" (com.superlogical.rex.server), whose
+    /// parent is launchd. The helper's bundle ID extends the app's, so it leads to the
+    /// app (com.superlogical.rex). Without this, recaps fell back to the frontmost app.
+    static func terminalApp(inAncestors pids: [pid_t]) -> NSRunningApplication? {
+        for pid in pids {
+            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { return app }
+            // A helper like Rex Server isn't registered with Launch Services, so read its
+            // bundle ID from the .app its executable sits in.
+            if let helperID = bundleIdentifier(ofExecutableOf: pid),
+               let owner = NSWorkspace.shared.runningApplications.first(where: {
+                   $0.activationPolicy == .regular && $0.bundleIdentifier.map { helperID.hasPrefix($0 + ".") } == true
+               }) {
+                return owner
+            }
+        }
+        return nil
+    }
+
+    private static func bundleIdentifier(ofExecutableOf pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        var url = URL(fileURLWithPath: String(cString: buffer))
+        while url.path != "/" {
+            if url.pathExtension == "app" { return Bundle(url: url)?.bundleIdentifier }
+            url.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     static func resolveShellCwd(sourcePids: [pid_t], ownPid: pid_t, terminalAppPid: pid_t) -> String? {
         let endIdx = sourcePids.firstIndex(of: terminalAppPid) ?? sourcePids.endIndex
         for pid in sourcePids[..<endIdx] {

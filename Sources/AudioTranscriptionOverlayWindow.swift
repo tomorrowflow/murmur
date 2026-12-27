@@ -100,9 +100,7 @@ class AudioTranscriptionOverlayViewModel: ObservableObject {
         stopRecordingTimer()
         state = .hidden
         errorText = ""
-        targetAppIcon = nil
-        targetAppName = nil
-        targetWindowDetail = nil
+        resetTarget()
         onDismiss?()
     }
 

@@ -268,6 +268,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         AudioDucker.shared.recoverAfterCrash()
 
         LLMHealth.shared.start()
+        // Load the Dictionary now: transcripts read its words from background threads, and the
+        // first load imports an old config.json.
+        _ = PersonalDictionaryStore.shared
+        NSApp.servicesProvider = DictionaryService.shared
+        NSUpdateDynamicServices()
 
         // Live preview model: load in the background so the first dictation can show text.
         if LiveTranscriber.isEnabled {
@@ -535,10 +540,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 
     
     @objc func openSettings() {
+        showSettings(page: nil)
+    }
+
+    func showSettings(page: SettingsPage?) {
         if unifiedWindow == nil {
             unifiedWindow = UnifiedManagerWindow()
         }
-        unifiedWindow?.showWindow()
+        unifiedWindow?.showWindow(page: page)
     }
 
     @objc func openStats() {

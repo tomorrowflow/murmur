@@ -1,21 +1,19 @@
 import Foundation
+import SharedModels
 
-struct ReplacementsConfig: Codable {
-    var textReplacements: [String: String]
-
-    static let empty = ReplacementsConfig(textReplacements: [:])
-}
-
+/// Final touches on every transcript (dictation, OpenClaw, calls): the Dictionary's words,
+/// enclosing quotes stripped, bullet formatting removed.
+///
+/// Find-and-replace pairs used to live in `config.json`, which an installed Murmur never
+/// found (its working directory is "/"). They are now Dictionary entries; `legacyReplacements`
+/// reads the old file once so `PersonalDictionaryStore` can import it.
 class TextReplacements {
     static let shared = TextReplacements()
 
-    private var config: ReplacementsConfig = .empty
+    private struct LegacyConfig: Decodable { var textReplacements: [String: String] }
 
-    /// Where `config.json` is looked for, in order. A `Murmur.app` launched
-    /// from Finder has cwd "/", so the cwd-only lookup meant user text
-    /// replacements silently stopped applying in every bundled build. Same
-    /// candidate chain as the `.env` loader in main.swift.
-    static var configCandidates: [URL] {
+    /// Where an old `config.json` may be: the working directory, the app bundle, Application Support.
+    static var legacyConfigCandidates: [URL] {
         let fm = FileManager.default
         var urls = [URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("config.json")]
         if let resourceURL = Bundle.main.resourceURL {
@@ -27,41 +25,18 @@ class TextReplacements {
         return urls
     }
 
-    private var configFileURL: URL? {
-        Self.configCandidates.first { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    private init() {
-        loadConfig()
-    }
-
-    private func loadConfig() {
-        guard let configFileURL = configFileURL else {
-            let looked = Self.configCandidates.map(\.path).joined(separator: ", ")
-            NSLog("TextReplacements: no config.json found (looked in: \(looked))")
-            return
-        }
-
-        do {
-            let data = try Data(contentsOf: configFileURL)
-            config = try JSONDecoder().decode(ReplacementsConfig.self, from: data)
-            print("Loaded \(config.textReplacements.count) text replacements")
-        } catch {
-            print("Failed to load config: \(error)")
+    /// The pairs from every old `config.json` found, later files winning.
+    static func legacyReplacements() -> [String: String] {
+        legacyConfigCandidates.reduce(into: [:]) { result, url in
+            guard let data = try? Data(contentsOf: url),
+                  let config = try? JSONDecoder().decode(LegacyConfig.self, from: data) else { return }
+            result.merge(config.textReplacements) { _, new in new }
         }
     }
 
-    /// Reloads config from disk (call this if you want hot-reload)
-    func reloadConfig() {
-        loadConfig()
-    }
-
-    /// Process text: apply replacements, strip enclosing quotes, and clean formatting
+    /// Process text: apply the Dictionary's words, strip enclosing quotes, and clean formatting.
     func processText(_ text: String) -> String {
-        var result = text
-        for (find, replace) in config.textReplacements {
-            result = result.replacingOccurrences(of: find, with: replace)
-        }
+        var result = PersonalDictionary.applyWords(text, entries: PersonalDictionaryStore.snapshot)
 
         // Remove enclosing quotation marks if the entire string is wrapped in them
         result = stripEnclosingQuotes(result)

@@ -20,7 +20,21 @@ final class PersonalDictionaryStore: ObservableObject {
         var suggestions: [Suggestion] = []
         /// "from→to" pairs the user dismissed, so they aren't offered again.
         var dismissed: [String] = []
+        /// The old config.json replacements were imported (nil in files from before).
+        var importedReplacements: Bool?
     }
+
+    private static let snapshotLock = NSLock()
+    nonisolated(unsafe) private static var _snapshot: [DictionaryEntry] = []
+    /// The entries, readable from any thread (transcription runs off the main thread).
+    static var snapshot: [DictionaryEntry] {
+        snapshotLock.lock(); defer { snapshotLock.unlock() }
+        return _snapshot
+    }
+
+    /// Opened by "Add to Murmur Dictionary" in the Services menu: the text to fill in as
+    /// "Write as". The Dictionary page takes it and clears it.
+    @Published var pendingWritten: String?
 
     @Published var entries: [DictionaryEntry] = [] { didSet { save() } }
     @Published private(set) var suggestions: [Suggestion] = [] { didSet { save() } }
@@ -32,17 +46,34 @@ final class PersonalDictionaryStore: ObservableObject {
 
     private init() {
         loading = true
-        if let data = try? Data(contentsOf: Self.fileURL), let file = try? JSONDecoder().decode(File.self, from: data) {
+        let file = (try? Data(contentsOf: Self.fileURL)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
+        if let file {
             entries = file.entries
             suggestions = file.suggestions
             dismissed = Set(file.dismissed)
         }
+        let importNow = file?.importedReplacements != true
+        if importNow {
+            // Once: the old config.json pairs become Words, skipping any already there.
+            let known = Set(entries.map { $0.spoken.lowercased() })
+            let imported = PersonalDictionary.entries(fromReplacements: TextReplacements.legacyReplacements())
+                .filter { !known.contains($0.spoken.lowercased()) }
+            if !imported.isEmpty {
+                entries.append(contentsOf: imported)
+                print("Dictionary: imported \(imported.count) words from config.json")
+            }
+        }
         loading = false
+        if importNow { save() }
     }
 
     private func save() {
+        Self.snapshotLock.lock()
+        Self._snapshot = entries
+        Self.snapshotLock.unlock()
         guard !loading else { return }
-        let file = File(entries: entries, suggestions: suggestions, dismissed: Array(dismissed).sorted())
+        let file = File(entries: entries, suggestions: suggestions, dismissed: Array(dismissed).sorted(),
+                        importedReplacements: true)
         try? FileManager.default.createDirectory(at: Self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(file).write(to: Self.fileURL, options: .atomic)
     }

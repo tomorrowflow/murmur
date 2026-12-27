@@ -36,8 +36,12 @@ struct DictionarySettingsView: View {
             Section {
                 ForEach(words) { entry in
                     row(entry) {
-                        Text(entry.spoken).foregroundColor(.secondary)
-                        Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
+                        if entry.spoken.isEmpty {
+                            Text("Always spell").foregroundColor(.secondary)
+                        } else {
+                            Text(entry.spoken).foregroundColor(.secondary)
+                            Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
+                        }
                         Text(entry.written)
                     }
                 }
@@ -49,13 +53,13 @@ struct DictionarySettingsView: View {
                         store.entries.append(DictionaryEntry(kind: .word, spoken: newSpoken.trimmed, written: newWritten.trimmed))
                         newSpoken = ""; newWritten = ""
                     }
-                    .disabled(newSpoken.trimmed.isEmpty || newWritten.trimmed.isEmpty)
+                    .disabled(newWritten.trimmed.isEmpty)
                 }
                 .labelsHidden()
             } header: {
                 Text("Words")
             } footer: {
-                Text("Whole words or phrases, in any capitals. When AI cleanup runs, it's also told to keep these spellings.")
+                Text("Whole words or phrases, in any capitals. Leave \u{201C}Heard as\u{201D} empty to only tell the LLM cleanup the spelling. To add a word from any app, select it and choose Services → Add to Murmur Dictionary from the right-click menu.")
                     .font(.caption).foregroundColor(.secondary)
             }
 
@@ -101,6 +105,15 @@ struct DictionarySettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear(perform: takePending)
+        .onChange(of: store.pendingWritten) { takePending() }
+    }
+
+    /// Text sent from the Services menu becomes the new word's "Write as".
+    private func takePending() {
+        guard let text = store.pendingWritten else { return }
+        newWritten = text
+        store.pendingWritten = nil
     }
 
     private var words: [DictionaryEntry] { store.entries.filter { $0.kind == .word } }

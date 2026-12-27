@@ -244,21 +244,13 @@ Diagnostic test executables for this path live in `tests/test-media-remote/` and
 | WhisperKit | Varies | Good | Many | Multiple model sizes |
 | Gemini (fallback) | Cloud-dependent | Best for messy audio | Many | Auto-fallback when local returns empty |
 
-### Text Replacements
+### Dictionary (text replacements)
 
-Edit `config.json` at the repo root for common STT misrecognitions:
+Fix words the speech model keeps mishearing in **Settings → Dictionary → Words**: "Heard as" `cloud code`, "Write as" `Claude Code`. Entries match whole words in any capitals, also across dots and hyphens (`cloud.md`, `cloud-md`), and apply to dictation, OpenClaw and call transcripts. Leave "Heard as" empty to only tell the LLM cleanup a spelling.
 
-```json
-{
-  "textReplacements": {
-    "Cloud Code": "Claude Code",
-    "cloud code": "claude code",
-    "cloud.md": "CLAUDE.md"
-  }
-}
-```
+To add a word from any app, select it, right-click, and choose **Services → Add to Murmur Dictionary**.
 
-Case-sensitive; applied before paste.
+`config.json` used to hold these pairs, but an installed Murmur never found it. On first launch Murmur imports the pairs from `config.json` (in the app bundle or `~/Library/Application Support/Murmur/`) into the Dictionary once; edit them there afterwards.
 
 ### Environment
 

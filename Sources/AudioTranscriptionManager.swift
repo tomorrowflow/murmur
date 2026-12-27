@@ -40,6 +40,8 @@ class AudioTranscriptionManager {
     // Recording state
     var isRecording: Bool { recorder.isRecording }
     private var escapeKeyMonitor: Any?
+    /// Escape was pressed after the recording stopped: drop the transcript when it's ready.
+    private var discardTranscript = false
     /// Held while recording so the Mac doesn't sleep mid-dictation.
     private var sleepAssertion: IOPMAssertionID = 0
 
@@ -154,14 +156,19 @@ class AudioTranscriptionManager {
             return
         }
 
-        // Set up global Escape key monitor to cancel recording
+        // Escape cancels while recording, and drops the transcript while it's being made.
+        removeEscapeKeyMonitor()
+        discardTranscript = false
         escapeKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                if self?.isRecording == true {
-                    print("🛑 Recording cancelled by Escape key")
-                    DispatchQueue.main.async {
-                        self?.cancelRecording()
-                    }
+            guard event.keyCode == 53 else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.isRecording {
+                    NSLog("Dictation: cancelled with Escape while recording")
+                    self.cancelRecording()
+                } else {
+                    NSLog("Dictation: Escape while transcribing, the text won't be pasted")
+                    self.discardTranscript = true
                 }
             }
         }
@@ -204,7 +211,7 @@ class AudioTranscriptionManager {
     func stopRecording() {
         // AppKit and playback state stay on main; the recorder serializes its teardown behind
         // any start still in flight, so releasing the key mid-warm-up still stops cleanly.
-        removeEscapeKeyMonitor()
+        // The Escape monitor stays until the transcript is done (see discardTranscript).
         releaseSleepAssertion()
         endLivePreview()
         AudioDucker.shared.restore()
@@ -216,6 +223,7 @@ class AudioTranscriptionManager {
             print("Captured \(samples.count) audio samples")
             Task { @MainActor in
                 await self.processRecording(samples: samples)
+                self.removeEscapeKeyMonitor()
             }
         }
     }
@@ -443,6 +451,11 @@ class AudioTranscriptionManager {
     private var recordedSeconds: Double = 0
 
     private func finishTranscription(_ rawText: String, durationSeconds: Double) {
+        if discardTranscript {
+            discardTranscript = false
+            delegate?.recordingWasCancelled()
+            return
+        }
         let transcription = TextReplacements.shared.processText(rawText)
         print("Transcription: \"\(transcription)\"")
         // The delegate writes history once it knows the final (possibly refined) text.

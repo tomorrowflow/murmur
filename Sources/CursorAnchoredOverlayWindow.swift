@@ -66,7 +66,9 @@ class CursorAnchoredOverlayWindow {
     private var panel: NSPanel?
     let viewModel = CursorAnchoredOverlayViewModel()
 
-    func show() {
+    /// Shows the indicator under the text cursor. Apps that don't report the cursor
+    /// (terminals) get it at the bottom of `fallbackWindow`, where their prompt usually is.
+    func show(fallbackWindow: AXUIElement? = nil) {
         DispatchQueue.main.async { [self] in
             let wasVisible = viewModel.isVisible
             viewModel.isVisible = true
@@ -77,6 +79,8 @@ class CursorAnchoredOverlayWindow {
                 // Position once when first shown — don't reposition on every audio level update
                 if let position = Self.getCursorScreenPosition() {
                     positionNearCursor(position)
+                } else if let frame = fallbackWindow.flatMap(Self.screenFrame(of:)) {
+                    positionNearCursor(NSPoint(x: frame.midX, y: frame.minY + 60))
                 } else {
                     positionCenterBottom()
                 }
@@ -124,17 +128,26 @@ class CursorAnchoredOverlayWindow {
             return nil
         }
 
-        // AX uses top-left origin; convert to bottom-left for NSPoint
-        guard let screen = NSScreen.main else { return nil }
-        let screenHeight = screen.frame.height
-        let bottomY = screenHeight - rect.maxY - 8  // 8px below the cursor line
+        // AX uses a top-left origin on the primary screen; convert to bottom-left.
+        guard let primary = NSScreen.screens.first else { return nil }
+        let bottomY = primary.frame.height - rect.maxY - 8  // 8px below the cursor line
         return NSPoint(x: rect.midX, y: bottomY)
+    }
+
+    /// A window's frame in AppKit coordinates (bottom-left origin).
+    static func screenFrame(of window: AXUIElement) -> NSRect? {
+        var position = CGPoint.zero, size = CGSize.zero
+        guard AXSafe.value(window, kAXPositionAttribute, .cgPoint, into: &position),
+              AXSafe.value(window, kAXSizeAttribute, .cgSize, into: &size),
+              let primary = NSScreen.screens.first else { return nil }
+        return NSRect(x: position.x, y: primary.frame.height - position.y - size.height, width: size.width, height: size.height)
     }
 
     // MARK: - Positioning
 
     private func positionNearCursor(_ point: NSPoint) {
-        guard let panel = panel, let screen = NSScreen.main else { return }
+        guard let panel = panel,
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main else { return }
         let panelWidth = panel.frame.width
         let panelHeight = panel.frame.height
         let screenFrame = screen.visibleFrame

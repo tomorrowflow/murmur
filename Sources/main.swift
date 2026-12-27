@@ -627,6 +627,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 setvbuf(stdout, nil, _IOLBF, 0)
 
 // Create and run the app
+// Started from Finder, print() and NSLog go nowhere. When not run from a terminal, send them
+// to ~/Library/Logs/Murmur.log, starting over once it passes 10 MB.
+if isatty(STDERR_FILENO) == 0 {
+    let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Murmur.log")
+    let size = (try? FileManager.default.attributesOfItem(atPath: log.path)[.size] as? Int) ?? 0
+    let mode = size > 10_000_000 ? "w" : "a"
+    freopen(log.path, mode, stdout)
+    freopen(log.path, "a", stderr)
+    setvbuf(stdout, nil, _IOLBF, 0)
+    print("--- Murmur started \(Date()) ---")
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

@@ -61,7 +61,7 @@ extension AppDelegate {
                 if cursorAnchoredOverlay == nil {
                     cursorAnchoredOverlay = CursorAnchoredOverlayWindow()
                 }
-                cursorAnchoredOverlay?.show()
+                cursorAnchoredOverlay?.show(fallbackWindow: sttPushToTalkTargetWindow)
             } else {
                 cursorAnchoredOverlay?.dismiss()
                 let overlay = ensureAudioOverlay()

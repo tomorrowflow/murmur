@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FluidAudio
 
@@ -61,7 +62,9 @@ public actor VocabularyBooster {
                 guard r.shouldReplace, let word = r.replacementWord else { return nil }
                 return (r.originalWord, word)
             }
-            let result = Self.apply(accepted, to: transcript, terms: terms)
+            let singleWords = Set(accepted.map(\.0).filter { !$0.contains(" ") })
+            let correct = await MainActor.run { Set(singleWords.filter(Self.isSpelledRight)) }
+            let result = Self.apply(accepted, to: transcript, terms: terms, isOrdinaryWord: correct.contains)
             if result != transcript { print("Dictionary boost: \"\(transcript)\" → \"\(result)\"") }
             return result
         } catch {
@@ -73,13 +76,24 @@ public actor VocabularyBooster {
     /// `transcript` with each accepted (heard, word) pair replaced at its first whole-word
     /// occurrence, left to right. A heard word that is itself a word of a Dictionary entry is
     /// kept: it was already right ("Claude" of "Claude Code" must not become "CLAUDE.md").
-    static func apply(_ replacements: [(heard: String, word: String)], to transcript: String, terms: [Term]) -> String {
+    /// Whether macOS's English spell checker knows `word`. Call on the main thread.
+    @MainActor
+    static func isSpelledRight(_ word: String) -> Bool {
+        NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false,
+                                            inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+    }
+
+    /// A single heard word that is an ordinary word (`isOrdinaryWord`) is kept too: the
+    /// model sounds alike more often than it is wrong ("called" is not "CLAUDE.md").
+    static func apply(_ replacements: [(heard: String, word: String)], to transcript: String, terms: [Term],
+                      isOrdinaryWord: (String) -> Bool = { _ in false }) -> String {
         let correctWords = Set(terms.flatMap { $0.written.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) })
         var result = transcript
         var searchFrom = result.startIndex
         for (heard, word) in replacements {
             let heardWords = heard.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
             if !heardWords.isEmpty, heardWords.allSatisfy(correctWords.contains) { continue }
+            if isOrdinaryWord(heard) { continue }
             guard let range = wholeWordRange(of: heard, in: result, from: searchFrom) else { continue }
             result.replaceSubrange(range, with: word)
             searchFrom = result.index(range.lowerBound, offsetBy: word.count, limitedBy: result.endIndex) ?? result.endIndex

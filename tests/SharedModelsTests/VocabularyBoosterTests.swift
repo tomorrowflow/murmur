@@ -50,3 +50,20 @@ final class VocabularyBoosterApplyTests: XCTestCase {
         XCTAssertEqual(out, "The podcasts use podcastd and podcastd.")
     }
 }
+
+final class VocabularyBoosterOrdinaryWordTests: XCTestCase {
+    func testOrdinaryWordsStayAndMishearingsChange() {
+        let terms = [VocabularyBooster.Term(written: "CLAUDE.md", misheard: []), VocabularyBooster.Term(written: "Kokoro", misheard: [])]
+        let out = VocabularyBooster.apply([("called", "CLAUDE.md"), ("Kokora", "Kokoro"), ("cloud MD", "CLAUDE.md")],
+                                          to: "How is it called? Kokora reads the cloud MD file.", terms: terms,
+                                          isOrdinaryWord: { $0 == "called" })
+        XCTAssertEqual(out, "How is it called? Kokoro reads the CLAUDE.md file.")
+    }
+
+    @MainActor
+    func testSpellCheckerKnowsCommonWordsOnly() {
+        XCTAssertTrue(VocabularyBooster.isSpelledRight("called"))
+        XCTAssertFalse(VocabularyBooster.isSpelledRight("Nematrin"))
+        XCTAssertFalse(VocabularyBooster.isSpelledRight("Kokora"))
+    }
+}

@@ -260,6 +260,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         AppNotifier.requestAuthorizationIfNeeded()
         AudioDucker.shared.recoverAfterCrash()
 
+        LLMHealth.shared.start()
+
         // Live preview model: load in the background so the first dictation can show text.
         if LiveTranscriber.isEnabled {
             Task { await LiveTranscriber.shared.prepare() }

@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so is removing filler sounds without the LLM (Settings → Dictation → Cleanup); the rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup) and the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails); the rest is open.
 
 ## Done: settings rework
 
@@ -32,7 +32,6 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 
 | Idea | Size | Why |
 |---|---|---|
-| List the LLM server's models in Settings and warn when the chosen one stops answering | small | `minimax-m2.7:cloud` was retired on 9 Nov 2026 and every LLM feature failed silently for seven weeks. |
 | Context for each mode: selected text, clipboard, app name | medium | Makes "reply to this" work in Mail and Slack. |
 | Mode picker while recording | small | Override the mode once without changing settings. |
 | Feed dictionary words into Parakeet (FluidAudio CustomVocabulary, CTC keyword spotting) | medium | Fixes misheard names at the source instead of with find-and-replace. Needs an extra model. |

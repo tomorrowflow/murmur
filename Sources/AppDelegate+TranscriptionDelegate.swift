@@ -286,6 +286,11 @@ extension AppDelegate {
             }
             print("Prompt refinement: \"\(raw)\" → \"\(result)\"")
             return result
+        } catch RefinementError.timedOut {
+            print("Prompt refinement timed out — using original")
+            NotificationCenter.default.post(name: LLMClient.didFail, object: nil, userInfo: [
+                "message": "The LLM didn't answer within \(Int(Self.promptRefinementTimeout)) seconds."])
+            return nil
         } catch {
             print("Prompt refinement failed: \(error.localizedDescription) — using original")
             return nil

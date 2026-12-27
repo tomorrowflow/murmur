@@ -11,6 +11,18 @@ private func caption(_ text: String) -> some View {
 /// The OpenAI-compatible server behind cleanup, translation, command mode, recaps and Read Aloud answers.
 struct LLMServerSection: View {
     @StateObject private var viewModel = ReadAloudSettingsViewModel()
+    @ObservedObject private var health = LLMHealth.shared
+
+    /// Why the chosen model won't work, from the server's list or the last chat.
+    private var modelProblem: String? {
+        if let error = viewModel.modelsError { return error }
+        let model = viewModel.ollamaModel
+        if !model.isEmpty, !viewModel.availableModels.isEmpty, !viewModel.availableModels.contains(model) {
+            return "\u{201C}\(model)\u{201D} isn't on the server anymore. Pick another model."
+        }
+        if let failure = health.failure, viewModel.testResult == .idle { return "Last attempt failed: \(failure)" }
+        return nil
+    }
 
     var body: some View {
         Section {
@@ -51,12 +63,32 @@ struct LLMServerSection: View {
                 if viewModel.isLoadingModels { ProgressView().controlSize(.small) }
             }
             .labelsHidden()
+
+            if let problem = modelProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+            }
+
+            HStack(spacing: 8) {
+                Button("Test") { viewModel.testModel() }
+                    .disabled(viewModel.ollamaModel.isEmpty || viewModel.testResult == .running)
+                switch viewModel.testResult {
+                case .idle: EmptyView()
+                case .running: ProgressView().controlSize(.small)
+                case .answered(let seconds):
+                    Label(String(format: "Answered in %.1f s", seconds), systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11)).foregroundStyle(.green)
+                case .failed(let message):
+                    Text(message).font(.system(size: 11)).foregroundStyle(.orange)
+                }
+            }
         } header: {
             Text("LLM server")
         } footer: {
             caption("Any OpenAI-compatible server, such as Ollama. Used by dictation cleanup, modes, translation, command mode, Claude Code recaps and Read Aloud answers. The API key is sent as a Bearer token and kept in the Keychain.")
         }
         .onAppear { viewModel.load() }
+        .onChange(of: viewModel.ollamaModel) { viewModel.testResult = .idle }
         .onChange(of: viewModel.ollamaURL) {
             // Debounced: this fires per keystroke, and each refresh is a live /v1/models request.
             viewModel.scheduleModelsRefresh()
@@ -159,6 +191,7 @@ class ReadAloudSettingsViewModel: ObservableObject {
     @Published var obsidianPluginReachable: Bool = false
     @Published var availableModels: [String] = []
     @Published var isLoadingModels: Bool = false
+    @Published var modelsError: String?
 
     private func persist(_ value: Any, forKey key: String) {
         guard !isLoading else { return }
@@ -206,11 +239,37 @@ class ReadAloudSettingsViewModel: ObservableObject {
         isLoadingModels = true
         let url = ollamaURL
         Task {
-            let models = await LLMClient.listModels(baseURL: url)
+            var models: [String] = []
+            var failure: String?
+            do {
+                models = try await LLMClient.fetchModels(baseURL: url)
+            } catch {
+                failure = "Couldn't list the server's models: \(error.localizedDescription)"
+            }
             await MainActor.run {
                 self.availableModels = models
+                self.modelsError = failure
                 self.isLoadingModels = false
             }
+        }
+    }
+
+    enum TestResult: Equatable { case idle, running, answered(TimeInterval), failed(String) }
+    @Published var testResult: TestResult = .idle
+
+    /// One tiny chat with the chosen model, so a dead model shows up here and not mid-dictation.
+    func testModel() {
+        testResult = .running
+        let started = Date()
+        Task {
+            let result: TestResult
+            do {
+                let answer = try await LLMClient().chat(system: "Answer with one word.", user: "Say OK.")
+                result = answer.isEmpty ? .failed("The model answered with nothing.") : .answered(Date().timeIntervalSince(started))
+            } catch {
+                result = .failed(error.localizedDescription)
+            }
+            await MainActor.run { self.testResult = result }
         }
     }
 }

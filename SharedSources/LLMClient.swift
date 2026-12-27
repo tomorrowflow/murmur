@@ -107,7 +107,14 @@ public class LLMClient {
                         return
                     }
                     guard httpResponse.statusCode == 200 else {
-                        continuation.finish(throwing: LLMClientError.httpError(httpResponse.statusCode))
+                        // The body says why ("model 'x' not found"); the status code alone doesn't.
+                        var body = Data()
+                        for try await byte in bytes {
+                            body.append(byte)
+                            if body.count >= 2000 { break }
+                        }
+                        continuation.finish(throwing: LLMClientError.server(
+                            httpResponse.statusCode, Self.errorMessage(in: body), model: model))
                         return
                     }
 
@@ -151,6 +158,22 @@ public class LLMClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+        .reportingHealth()
+    }
+
+    /// Posted after each chat: `didFail` carries the reason in `userInfo["message"]`.
+    /// The app turns repeated failures into one notification instead of silent fallbacks.
+    public static let didFail = Notification.Name("LLMClient.didFail")
+    public static let didSucceed = Notification.Name("LLMClient.didSucceed")
+
+    /// The server's own error text from an OpenAI- or Ollama-style error body.
+    static func errorMessage(in body: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : String(text.prefix(200))
+        }
+        if let error = json["error"] as? [String: Any], let message = error["message"] as? String { return message }
+        return json["error"] as? String ?? json["message"] as? String
     }
 
     /// Non-streaming chat for simple queries (e.g. affirmative check).
@@ -194,7 +217,7 @@ public class LLMClient {
                 throw LLMClientError.authenticationFailed(http.statusCode)
             }
             guard http.statusCode == 200 else {
-                throw LLMClientError.httpError(http.statusCode)
+                throw LLMClientError.server(http.statusCode, errorMessage(in: data), model: "")
             }
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -279,7 +302,7 @@ public struct WebSearchResult {
 
 public enum LLMClientError: LocalizedError {
     case connectionFailed
-    case httpError(Int)
+    case server(Int, String?, model: String)
     case authenticationFailed(Int)
     case noModel
     case invalidURL(String)
@@ -288,14 +311,39 @@ public enum LLMClientError: LocalizedError {
         switch self {
         case .connectionFailed:
             return "Cannot connect to LLM server. Make sure it's running."
-        case .httpError(let code):
-            return "LLM server returned HTTP \(code)"
+        case .server(404, let message, let model) where !model.isEmpty && (message?.localizedCaseInsensitiveContains("not found") ?? true):
+            return "The model \(model) isn't on the LLM server anymore. Pick another one in Settings → Accounts."
+        case .server(let code, let message, _):
+            return "The LLM server answered HTTP \(code)" + (message.map { ": \($0)" } ?? "")
         case .authenticationFailed(let code):
-            return "LLM server rejected the API key (HTTP \(code)). Set or check the API key in Settings > Read Aloud."
+            return "LLM server rejected the API key (HTTP \(code)). Check the API key in Settings → Accounts."
         case .noModel:
-            return "No model configured. Set one in Settings > Read Aloud."
+            return "No LLM model is chosen. Pick one in Settings → Accounts."
         case .invalidURL(let base):
-            return "LLM server URL is not valid: \(base). Check Settings > Read Aloud."
+            return "LLM server URL is not valid: \(base). Check Settings → Accounts."
+        }
+    }
+}
+
+private extension AsyncThrowingStream where Element == String, Failure == Error {
+    /// Pass every element through, then post `LLMClient.didSucceed` or `didFail`.
+    /// A cancelled stream (the user stopped it, or a caller's timeout) posts nothing.
+    func reportingHealth() -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await element in self { continuation.yield(element) }
+                    if !Task.isCancelled { NotificationCenter.default.post(name: LLMClient.didSucceed, object: nil) }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled, !(error is CancellationError) {
+                        NotificationCenter.default.post(name: LLMClient.didFail, object: nil,
+                                                        userInfo: ["message": error.localizedDescription])
+                    }
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }

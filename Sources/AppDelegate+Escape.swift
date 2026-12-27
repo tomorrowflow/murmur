@@ -12,7 +12,7 @@ extension AppDelegate {
         let handle: (NSEvent) -> Void = { [weak self] event in
             guard event.keyCode == 53,
                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return }
-            DispatchQueue.main.async { self?.escapePressed() }
+            DispatchQueue.main.async { self?.cancelEverything() }
         }
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handle)
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -21,7 +21,8 @@ extension AppDelegate {
         }
     }
 
-    private func escapePressed() {
+    /// Escape, or a click on the small recording indicator.
+    func cancelEverything() {
         // Answers to Read Aloud or a podcast aren't dictations; those are only cancelled.
         let isDictation = !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive
         let keep = isDictation && UserDefaults.standard.bool(forKey: Self.keepCancelledKey)

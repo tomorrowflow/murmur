@@ -55,11 +55,14 @@ extension AppDelegate {
                 armUtteranceSilenceTimerIfEnabled()
             }
         }
-        if !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive {
+        // Level updates trail a cancelled recording by a few buffers; they must not bring
+        // the overlay back.
+        if audioManager.isRecording && !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive {
             if useCursorAnchoredOverlay {
                 audioOverlay?.dismiss()
                 if cursorAnchoredOverlay == nil {
                     cursorAnchoredOverlay = CursorAnchoredOverlayWindow()
+                    cursorAnchoredOverlay?.viewModel.onCancel = { [weak self] in self?.cancelEverything() }
                 }
                 cursorAnchoredOverlay?.show(fallbackWindow: sttPushToTalkTargetWindow)
             } else {
@@ -440,6 +443,8 @@ extension AppDelegate {
         sttSilenceTimeoutTimer = nil
         cancelUtteranceSilenceTimer()
         sttHasCapturedVoice = false
+        // A hands-free recording is over too; the next press starts a new one.
+        resetRightOptionState()
         // Ensure any processing indicator is stopped
         stopTranscriptionIndicator()
         audioOverlay?.dismiss()

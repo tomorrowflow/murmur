@@ -6,6 +6,8 @@ import SwiftUI
 class CursorAnchoredOverlayViewModel: ObservableObject {
     @Published var isVisible: Bool = false
     @Published var formattedElapsedTime: String = "0s"
+    /// A click on the indicator cancels, like Escape.
+    var onCancel: (() -> Void)?
 
     private var elapsedTimer: Timer?
     private var startTime: Date?
@@ -57,6 +59,9 @@ struct CursorAnchoredOverlayView: View {
         .padding(.vertical, 6)
         .frame(width: 180, height: 36)
         .glassBackground(cornerRadius: 12)
+        .contentShape(Rectangle())
+        .onTapGesture { viewModel.onCancel?() }
+        .help("Click or press Escape to cancel")
     }
 }
 
@@ -191,7 +196,7 @@ class CursorAnchoredOverlayWindow {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false  // a click cancels; dragging would swallow it
         panel.contentView = hostingView
         panel.isReleasedWhenClosed = false
 

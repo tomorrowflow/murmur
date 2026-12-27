@@ -87,9 +87,12 @@ async def _ollama_chat(
         return content
 
     # Streaming path — one chunk per token, fire throttled progress callbacks.
+    # Thinking and output are counted apart: a reasoning model (qwen3) can think
+    # for thousands of tokens first, and counting those against the expected
+    # script length filled the progress bar before the script had started.
     parts: list[str] = []
-    total_tokens = 0
-    in_think = False
+    output_tokens = 0
+    thinking_tokens = 0
     think_depth = 0
     last_emit = 0.0
 
@@ -108,27 +111,41 @@ async def _ollama_chat(
                 except json.JSONDecodeError:
                     continue
 
-                piece = (chunk.get("message") or {}).get("content", "")
+                message = chunk.get("message") or {}
+                piece = message.get("content", "")
+                # Newer Ollama versions stream reasoning in a separate field.
+                thinking_piece = message.get("thinking", "")
+                in_think = False
                 if piece:
                     parts.append(piece)
-                    # Each non-empty streaming message from Ollama carries exactly
-                    # one generated token's text, so this counter matches what the
-                    # model reports as eval_count when done=True arrives.
-                    total_tokens += 1
-                    # Rough think-block detection — good enough for a progress label.
-                    if "<think>" in piece:
-                        think_depth += piece.count("<think>")
-                    if "</think>" in piece:
-                        think_depth = max(0, think_depth - piece.count("</think>"))
-                    in_think = think_depth > 0
+                    # Each non-empty streaming message from Ollama carries one
+                    # generated token's text.
+                    was_thinking = think_depth > 0
+                    think_depth += piece.count("<think>")
+                    think_depth = max(0, think_depth - piece.count("</think>"))
+                    in_think = was_thinking or think_depth > 0 or "</think>" in piece
+                    if in_think:
+                        thinking_tokens += 1
+                    else:
+                        output_tokens += 1
+                elif thinking_piece:
+                    thinking_tokens += 1
+                    in_think = True
+                else:
+                    if chunk.get("done"):
+                        break
+                    continue
 
-                    now = time.monotonic()
-                    if now - last_emit >= _PROGRESS_THROTTLE_SECS:
-                        try:
-                            on_progress(total_tokens, "thinking" if in_think else "output")
-                        except Exception:
-                            log.exception("LLM progress callback raised")
-                        last_emit = now
+                now = time.monotonic()
+                if now - last_emit >= _PROGRESS_THROTTLE_SECS:
+                    try:
+                        if in_think:
+                            on_progress(thinking_tokens, "thinking")
+                        else:
+                            on_progress(output_tokens, "output")
+                    except Exception:
+                        log.exception("LLM progress callback raised")
+                    last_emit = now
 
                 if chunk.get("done"):
                     break
@@ -136,8 +153,8 @@ async def _ollama_chat(
     content = "".join(parts)
     # Strip thinking blocks from models that emit <think>...</think>
     content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-    log.info("Ollama response: %d tokens (%d chars after stripping think)",
-             total_tokens, len(content))
+    log.info("Ollama response: %d output + %d thinking tokens (%d chars after stripping think)",
+             output_tokens, thinking_tokens, len(content))
     return content
 
 

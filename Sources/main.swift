@@ -221,6 +221,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var recapTargetApp: NSRunningApplication?
     var recapTargetWindow: AXUIElement?
     var recapTargetRexPane: RexPane?
+    /// Bumped by Escape; recaps that were being prepared before it are dropped.
+    var recapGeneration = 0
+    /// The cleanup in flight, and the one Escape cancelled (it is then not pasted).
+    var activeRefinement: UUID?
+    var escapedRefinement: UUID?
+    /// Where a dictation cancelled with Escape was headed, for its History entry.
+    var keptDictationApp: NSRunningApplication?
 
     // FIFO queue for Claude Code recap requests arriving via /api/v1/read-aloud.
     // Audio device is single-user: TTS → STT → paste for one recap runs to
@@ -272,6 +279,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         AudioDucker.shared.recoverAfterCrash()
 
         LLMHealth.shared.start()
+        installEscapeHandler()
         // Load the Dictionary now: transcripts read its words from background threads, and the
         // first load imports an old config.json.
         _ = PersonalDictionaryStore.shared

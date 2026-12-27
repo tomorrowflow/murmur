@@ -340,6 +340,7 @@ extension AppDelegate {
             // soon as the text is received. Terminal binding was already
             // captured above, synchronously, while the request-time process
             // state was still valid.
+            let generation = await MainActor.run { self?.recapGeneration ?? 0 }
             Task { [weak self] in
                 // Immediate feedback: the status-bar icon switches to the
                 // travelling-pulse sweep while the recap is prepared. Ends when
@@ -363,6 +364,8 @@ extension AppDelegate {
                     // already runs on main.
                     TranscriptionHistory.shared.addRecapEntry(rawText, spokenText: storedSpoken)
                     guard let self = self else { return }
+                    // Escape while it was being prepared: keep it in History, don't read it.
+                    guard self.recapGeneration == generation else { return }
                     self.recapPreprocessingCount = max(0, self.recapPreprocessingCount - 1)
                     // Enqueue rather than clobber: FIFO across parallel Claude
                     // terminals. drainRecapQueueIfIdle pops and starts the next

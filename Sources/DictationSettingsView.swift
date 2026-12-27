@@ -14,6 +14,7 @@ struct DictationSettingsView: View {
     @AppStorage("ptt.silenceTimeoutSeconds") private var silenceTimeoutSeconds: Double = 5.0
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
     @AppStorage(AppDelegate.removeFillersKey) private var removeFillers = true
+    @AppStorage(AppDelegate.keepCancelledKey) private var keepCancelled = false
     @AppStorage(AppDelegate.translateToKey) private var translateTo = ""
     @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
     @AppStorage(DictationModeStore.instructionsKey) private var userInstructions = ""
@@ -62,10 +63,11 @@ struct DictationSettingsView: View {
             Section {
                 Toggle("Press Return after pasting", isOn: $sendReturn)
                 Toggle("Leave the transcript on the clipboard", isOn: $leaveOnClipboard)
+                Toggle("Keep dictations I cancel with Escape in History", isOn: $keepCancelled)
             } header: {
                 Text("Pasting")
             } footer: {
-                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
+                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied. Escape stops any dictation, reading or cleanup; nothing is pasted, and a cancelled dictation is dropped unless you keep it, in which case it's transcribed in the background and saved to History only.")
             }
 
             Section {

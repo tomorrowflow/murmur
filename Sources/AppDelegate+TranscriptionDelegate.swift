@@ -294,9 +294,22 @@ extension AppDelegate {
 
     private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, model: String? = nil, system: String) {
         audioOverlay?.show(state: .refining)
+        let id = UUID()
+        activeRefinement = id
         Task {
             let result = await refined(d.spoken, model: model, system: system)
             await MainActor.run {
+                if self.activeRefinement == id { self.activeRefinement = nil }
+                if self.escapedRefinement == id {
+                    self.escapedRefinement = nil
+                    if UserDefaults.standard.bool(forKey: Self.keepCancelledKey) {
+                        TranscriptionHistory.shared.addDictationEntry(
+                            text: result ?? d.spoken, rawText: d.raw, app: d.destinationApp,
+                            durationSeconds: d.durationSeconds, modeName: d.mode?.name)
+                    }
+                    self.drainRecapQueueIfIdle()
+                    return
+                }
                 if result == nil, let language {
                     AppNotifier.notify(title: "Couldn't translate into \(language)",
                                        body: "The LLM didn't answer, so the original text was pasted. Check the LLM in Settings → Accounts.")

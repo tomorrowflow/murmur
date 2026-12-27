@@ -179,6 +179,7 @@ struct DictationSettingsView: View {
 private struct ModeEditor: View {
     @State var mode: DictationMode
     @State private var domainsText: String
+    @State private var llmModels: [String] = []
     let onSave: (DictationMode) -> Void
     let onCancel: () -> Void
 
@@ -206,6 +207,16 @@ private struct ModeEditor: View {
                     Text("Use global setting").tag("\u{0}")
                     Text("Don't translate").tag("")
                     ForEach(DictationSettingsView.translationLanguages, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("LLM model", selection: Binding(
+                    get: { mode.llmModel ?? "" },
+                    set: { mode.llmModel = $0.isEmpty ? nil : $0 }
+                )) {
+                    Text("Use the model from Accounts").tag("")
+                    if let current = mode.llmModel, !current.isEmpty, !llmModels.contains(current) {
+                        Text("\(current) (not on the server)").tag(current)
+                    }
+                    ForEach(llmModels, id: \.self) { Text($0).tag($0) }
                 }
                 Toggle("Give the cleanup the selected text", isOn: Binding(
                     get: { mode.includeSelection == true }, set: { mode.includeSelection = $0 }))
@@ -260,7 +271,8 @@ private struct ModeEditor: View {
             }
             .padding()
         }
-        .frame(width: 560, height: 620)
+        .frame(width: 560, height: 680)
+        .task { llmModels = await LLMClient.listModels(baseURL: UserDefaults.standard.string(forKey: "readAloud.ollamaURL") ?? "") }
     }
 
     private func add(_ bundleID: String?) {

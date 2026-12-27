@@ -12,8 +12,11 @@ public class LLMClient {
         UserDefaults.standard.string(forKey: "readAloud.ollamaURL") ?? "http://localhost:11434"
     }
 
+    /// A model for this client only (a dictation mode's own); nil uses the one from Accounts.
+    private let modelOverride: String?
+
     private var model: String {
-        UserDefaults.standard.string(forKey: "readAloud.ollamaModel") ?? ""
+        modelOverride ?? UserDefaults.standard.string(forKey: "readAloud.ollamaModel") ?? ""
     }
 
     private var webSearchEnabled: Bool {
@@ -48,7 +51,9 @@ public class LLMClient {
         return nil
     }
 
-    public init() {
+    public init(model: String? = nil) {
+        let trimmed = model?.trimmingCharacters(in: .whitespaces)
+        modelOverride = (trimmed?.isEmpty ?? true) ? nil : trimmed
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
         urlSession = URLSession(configuration: config)

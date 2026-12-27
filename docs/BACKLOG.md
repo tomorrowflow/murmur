@@ -2,7 +2,7 @@
 
 Improvements found while comparing Murmur with Monologue, Wispr Flow and Superwhisper
 (December 2026), plus loose ends from building the features on `feature/dictation-modes-stats`.
-The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard) and one Dictionary (config.json imported, Services menu entry); the rest is open.
+The settings rework is done (sidebar with 13 pages, Hugging Face sign-in), and so are removing filler sounds without the LLM (Settings → Dictation → Cleanup), the LLM warning (Settings → Accounts: missing-model warning, Test button, a notification when the LLM fails), the mode picker while recording (Option+Tab), context for the cleanup (app, window or page title, and per mode the selection and clipboard), one Dictionary (config.json imported, Services menu entry) and an LLM model per mode; the rest is open.
 
 ## Done: settings rework
 
@@ -33,7 +33,7 @@ NeuTTS repo so it can say "accept the terms first" before a download fails. The 
 | Idea | Size | Why |
 |---|---|---|
 | Feed dictionary words into Parakeet (FluidAudio CustomVocabulary, CTC keyword spotting) | medium | Fixes misheard names at the source instead of with find-and-replace. Needs an extra model. |
-| A different speech model and LLM for each mode | medium | |
+| A different speech model for each mode (the LLM per mode is done) | medium | Switching means loading a second 450 MB–1.6 GB model, either kept in memory or loaded at the start of each dictation (seconds). Worth it only for a mode in another language, e.g. Whisper for Japanese. |
 | Paste Nemotron's live text directly, skipping Parakeet | small | Only after checking Nemotron's accuracy on real dictations. |
 
 ## Later

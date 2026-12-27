@@ -28,6 +28,8 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
     /// Language to translate this mode's dictations into (English name). nil follows the global
     /// setting; "" means never translate in this mode.
     public var translateTo: String?
+    /// LLM model for this mode's cleanup; nil or empty uses the one from Accounts.
+    public var llmModel: String?
     /// Give the cleanup the text selected when recording started (nil: off).
     public var includeSelection: Bool?
     /// Give the cleanup what was on the clipboard when recording started (nil: off).

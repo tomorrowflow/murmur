@@ -213,7 +213,7 @@ extension AppDelegate {
         // A matching mode or a translation always goes through the LLM; otherwise the old opt-in
         // cleanup for long recordings.
         if mode != nil || translateTo != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
-            refineAndDeliver(dictation, translating: translateTo, system: DictationPrompt.system(
+            refineAndDeliver(dictation, translating: translateTo, model: mode?.llmModel, system: DictationPrompt.system(
                 mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
                 vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo, context: context
             ))
@@ -264,10 +264,10 @@ extension AppDelegate {
 
     // MARK: - Prompt Refinement
 
-    private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, system: String) {
+    private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, model: String? = nil, system: String) {
         audioOverlay?.show(state: .refining)
         Task {
-            let result = await refined(d.spoken, system: system)
+            let result = await refined(d.spoken, model: model, system: system)
             await MainActor.run {
                 if result == nil, let language {
                     AppNotifier.notify(title: "Couldn't translate into \(language)",
@@ -279,14 +279,15 @@ extension AppDelegate {
     }
 
     /// The LLM's cleanup of `raw`, or nil if it failed, timed out or came back empty.
-    private func refined(_ raw: String, system: String) async -> String? {
+    private func refined(_ raw: String, model: String?, system: String) async -> String? {
         do {
             // Bound the wait. A black-holed LLM endpoint (host asleep,
             // dropped VPN) otherwise leaves the dictation suspended forever:
             // the overlay stays on "refining", the recap queue never
             // drains, and the transcription is lost.
             let output = try await Self.withTimeout(seconds: Self.promptRefinementTimeout) {
-                try await self.promptRefinementClient.chat(system: system, user: DictationPrompt.user(transcript: raw))
+                let client = (model?.isEmpty ?? true) ? self.promptRefinementClient : LLMClient(model: model)
+                return try await client.chat(system: system, user: DictationPrompt.user(transcript: raw))
             }
             let result = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.isEmpty {

@@ -66,3 +66,20 @@ final class DictationContextNetworkTests: XCTestCase {
         XCTAssertTrue(output.localizedCaseInsensitiveContains("Thursday"))
     }
 }
+
+/// A mode's own model replaces the one from Accounts for that client. MURMUR_NETWORK_TESTS=1.
+final class LLMClientModelOverrideNetworkTests: XCTestCase {
+    func testOverrideIsUsedInsteadOfTheAccountsModel() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MURMUR_NETWORK_TESTS"] == "1")
+        UserDefaults.standard.set("http://localhost:11434", forKey: "readAloud.ollamaURL")
+        UserDefaults.standard.set("deepseek-v4.1-flash:cloud", forKey: "readAloud.ollamaModel")
+        do {
+            _ = try await LLMClient(model: "mode-only-model:1b").chat(system: "s", user: "u")
+            XCTFail("the override model doesn't exist, so the chat should fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("mode-only-model:1b"))
+        }
+        let answer = try await LLMClient(model: "  ").chat(system: "Answer with one word.", user: "Say OK.")
+        XCTAssertFalse(answer.isEmpty, "a blank override falls back to the Accounts model")
+    }
+}

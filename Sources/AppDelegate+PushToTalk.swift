@@ -146,6 +146,48 @@ extension AppDelegate {
             if holding { KeyboardShortcuts.enable(.returnToggle) } else { KeyboardShortcuts.disable(.returnToggle) }
             returnToggleRegistered = holding
         }
+        // Hands-free too: Option isn't held there, so Option+Tab is a deliberate press.
+        let recording = rightOptionState == .recording || rightOptionState == .recordingToggle
+        if recording != modeCycleRegistered {
+            if recording { KeyboardShortcuts.enable(.modeCycle) } else { KeyboardShortcuts.disable(.modeCycle) }
+            modeCycleRegistered = recording
+        }
+    }
+
+    func setupModeCycleShortcut() {
+        KeyboardShortcuts.setShortcut(.init(.tab, modifiers: [.option]), for: .modeCycle)
+        KeyboardShortcuts.onKeyDown(for: .modeCycle) { [weak self] in
+            self?.cycleModeForThisDictation()
+        }
+        KeyboardShortcuts.disable(.modeCycle)
+        modeCycleRegistered = false
+    }
+
+    /// The mode the dictation in progress will use: the Option+Tab pick, else the app's.
+    func effectiveMode() -> DictationMode? {
+        let store = DictationModeStore.shared
+        switch sttModeOverride {
+        case .mode(let id)?: return store.modes.first { $0.id == id }
+        case .noMode?: return nil
+        case nil:
+            let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
+            return store.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
+        }
+    }
+
+    private func cycleModeForThisDictation() {
+        guard rightOptionState == .recording || rightOptionState == .recordingToggle else { return }
+        let modes = DictationModeStore.shared.modes.filter(\.enabled)
+        let next = ModeOverride.next(after: effectiveMode()?.id, in: modes.map(\.id))
+        sttModeOverride = next
+        let name = effectiveMode()?.name
+        audioOverlay?.viewModel.modeName = name ?? "No mode"
+        // The Return badge follows the mode unless Return was flipped by hand.
+        if sttReturnOverride == nil, audioOverlay?.viewModel.sendsReturn != nil {
+            audioOverlay?.viewModel.sendsReturn = usualSendReturn()
+        }
+        print("PTT: mode for this dictation → \(name ?? "no mode")")
+        PTTTonePlayer.shared.playInterruptTone()
     }
 
     func setupReturnToggleShortcut() {
@@ -160,9 +202,7 @@ extension AppDelegate {
     /// Whether the dictation in progress would press Return, before any flip.
     func usualSendReturn() -> Bool {
         let global = UserDefaults.standard.object(forKey: "ptt.stt.sendReturn") as? Bool ?? true
-        let app = sttPushToTalkTargetApp ?? NSWorkspace.shared.frontmostApplication
-        let mode = DictationModeStore.shared.match(bundleID: app?.bundleIdentifier, host: sttPushToTalkTargetHost)
-        return (mode?.autoEnter ?? .inherit).resolve(global: global)
+        return (effectiveMode()?.autoEnter ?? .inherit).resolve(global: global)
     }
 
     private func toggleReturnForThisDictation() {
@@ -404,7 +444,8 @@ extension AppDelegate {
         recordingManager.toggleRecording()
     }
 
-    func startSTTPushToTalk(overrideTargetApp: NSRunningApplication? = nil, overrideTargetWindow: AXUIElement? = nil, isAutoRecordAfterRecap: Bool = false) {
+    func startSTTPushToTalk(overrideTargetApp: NSRunningApplication? = nil, overrideTargetWindow: AXUIElement? = nil,
+                            overrideRexPane: RexPane? = nil, isAutoRecordAfterRecap: Bool = false) {
         if openClawRecordingManager?.isRecording == true || openClawRecordingManager?.isProcessing == true {
             print("STT PTT: blocked - OpenClaw recording is active")
             DispatchQueue.main.async { self.resetRightOptionState() }
@@ -420,6 +461,7 @@ extension AppDelegate {
             pendingAutoRecordAfterReadAloud = false
             recapTargetApp = nil
             recapTargetWindow = nil
+            recapTargetRexPane = nil
             readAloudManager?.stop()
             readAloudOverlay?.dismissNow()
             readAloudManager = nil
@@ -447,12 +489,15 @@ extension AppDelegate {
         if let app = overrideTargetApp {
             sttPushToTalkTargetApp = app
             sttPushToTalkTargetWindow = overrideTargetWindow
-            print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")")
+            sttPushToTalkTargetRexPane = overrideRexPane
+            print("STT PTT: using pre-captured target: \(app.localizedName ?? "Unknown")\(overrideRexPane.map { ", Rex pane \($0.label)" } ?? "")")
         } else {
             captureFrontmostTarget()
         }
         sttPushToTalkTargetHost = nil
         sttReturnOverride = nil
+        sttModeOverride = nil
+        sttContext = captureDictationContext()
         audioOverlay?.viewModel.sendsReturn = nil
         if let app = sttPushToTalkTargetApp, DictationModeStore.shared.hasWebsiteModes {
             BrowserContext.fetchHost(for: app) { [weak self] host in
@@ -547,7 +592,7 @@ extension AppDelegate {
         overlay.viewModel.populateTargetOnce(
             icon: sttPushToTalkTargetApp?.icon,
             name: sttPushToTalkTargetApp?.localizedName,
-            windowDetail: Self.targetWindowDetail(for: sttPushToTalkTargetWindow)
+            windowDetail: sttPushToTalkTargetRexPane.map(Self.rexPaneDetail) ?? Self.targetWindowDetail(for: sttPushToTalkTargetWindow)
         )
         overlay.show(state: state)
     }
@@ -641,6 +686,7 @@ extension AppDelegate {
             sttPushToTalkStartTime = nil
             sttPushToTalkTargetApp = nil
             sttPushToTalkTargetWindow = nil
+            sttPushToTalkTargetRexPane = nil
             sttAutoRecordAfterRecap = false
             bluetoothWarmingUp = false
             audioOverlay?.dismiss()
@@ -662,7 +708,47 @@ extension AppDelegate {
         let app = NSWorkspace.shared.frontmostApplication
         sttPushToTalkTargetApp = app
         sttPushToTalkTargetWindow = app.flatMap { AXSafe.focusedWindow(pid: $0.processIdentifier) }
+        sttPushToTalkTargetRexPane = nil
         print("STT: target is \(app?.localizedName ?? "nothing") (\(sttPushToTalkTargetWindow == nil ? "no focused window" : "focused window pinned"))")
+        if app?.bundleIdentifier == RexBridge.bundleID { pinFocusedRexPane() }
+    }
+
+    /// In Rex, pin the pane being typed in, so the text goes there in the background even
+    /// if another tab or app is in front by the time it's ready.
+    private func pinFocusedRexPane() {
+        let generation = sttStartGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pane = RexBridge.focusedPane()
+            DispatchQueue.main.async {
+                guard let self, let pane, self.sttStartGeneration == generation,
+                      self.sttPushToTalkTargetApp?.bundleIdentifier == RexBridge.bundleID else { return }
+                self.sttPushToTalkTargetRexPane = pane
+                self.audioOverlay?.viewModel.targetWindowDetail = Self.rexPaneDetail(pane)
+            }
+        }
+    }
+
+    static func rexPaneDetail(_ pane: RexPane) -> String {
+        pane.label.isEmpty || pane.label == "shell" ? pane.title : pane.label
+    }
+
+    /// What the cleanup may know about where the dictation goes, read now, before the
+    /// paste changes the clipboard. Selection and clipboard are read only when an enabled
+    /// mode uses them, and only from the app in front (a recap reply's target may be hidden).
+    func captureDictationContext() -> DictationContext {
+        let app = sttPushToTalkTargetApp
+        var context = DictationContext(
+            appName: app?.localizedName,
+            windowTitle: sttPushToTalkTargetWindow.flatMap(Self.axTitle))
+        let modes = DictationModeStore.shared.modes.filter(\.enabled)
+        let inFront = app != nil && app?.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if inFront, modes.contains(where: { $0.includeSelection == true }) {
+            context.selection = getSelectedTextViaAccessibility()
+        }
+        if modes.contains(where: { $0.includeClipboard == true }) {
+            context.clipboard = NSPasteboard.general.string(forType: .string)
+        }
+        return context
     }
 
     @discardableResult

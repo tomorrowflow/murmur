@@ -63,3 +63,32 @@ final class PersonalDictionaryTests: XCTestCase {
         XCTAssertEqual(CorrectionFinder.corrections(pasted: "this was dictated into the field", field: "Something entirely different now"), [])
     }
 }
+
+final class LegacyReplacementsTests: XCTestCase {
+    private let config: [String: String] = [
+        "CloakCode": "Claude Code", "cloakcode": "claude code",
+        "Cloud Code": "Claude Code", "cloud code": "claude code",
+        "cloudcode": "claudecode", "CloudCode": "Claude Code",
+        "cloud.md": "CLAUDE.md", "Cloud MD": "CLAUDE.md",
+        "let's make a comment.": "let's make a commit.", "Let's make a comment.": "Let's make a commit.",
+    ]
+
+    func testCaseVariantsCollapseToTheCapitalizedSpelling() {
+        let entries = PersonalDictionary.entries(fromReplacements: config)
+        let byKey = Dictionary(uniqueKeysWithValues: entries.map { (PersonalDictionary.normalized($0.spoken), $0.written) })
+        XCTAssertEqual(byKey["cloakcode"], "Claude Code")
+        XCTAssertEqual(byKey["cloud code"], "Claude Code")
+        XCTAssertEqual(byKey["cloudcode"], "Claude Code")
+        XCTAssertEqual(byKey["cloud md"], "CLAUDE.md")
+        XCTAssertEqual(byKey["let s make a comment"], "let's make a commit")
+        XCTAssertEqual(entries.count, 5)
+    }
+
+    func testImportedEntriesFixTheOldMisrecognitions() {
+        let entries = PersonalDictionary.entries(fromReplacements: config)
+        func fix(_ s: String) -> String { PersonalDictionary.applyWords(s, entries: entries) }
+        XCTAssertEqual(fix("Open the cloud.md file in cloud code."), "Open the CLAUDE.md file in Claude Code.")
+        XCTAssertEqual(fix("Ask CloakCode, then let's make a comment."), "Ask Claude Code, then let's make a commit.")
+        XCTAssertEqual(fix("Read Cloud MD first."), "Read CLAUDE.md first.")
+    }
+}

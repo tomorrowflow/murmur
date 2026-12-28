@@ -104,13 +104,21 @@ struct AudioWhileRecordingSection: View {
 
 struct AudioDevicesSection: View {
     @ObservedObject private var devices = AudioDeviceManager.shared
+    @AppStorage(AudioDeviceManager.builtInMicWithBluetoothKey) private var builtInMicWithBluetooth = true
 
     var body: some View {
-        Section("Devices") {
+        Section {
             devicePicker("Microphone", list: devices.availableInputDevices,
                          useDefault: $devices.useSystemDefaultInput, selected: $devices.selectedInputDeviceUID)
+            Toggle("Use the Mac\u{2019}s microphone while Bluetooth headphones are connected", isOn: $builtInMicWithBluetooth)
+                .disabled(!devices.useSystemDefaultInput)
             devicePicker("Speaker", list: devices.availableOutputDevices,
                          useDefault: $devices.useSystemDefaultOutput, selected: $devices.selectedOutputDeviceUID)
+        } header: {
+            Text("Devices")
+        } footer: {
+            Text("Recording through AirPods or other Bluetooth headphones switches them to a mono headset mode: playback sounds muffled while you speak, and each recording starts 1\u{2013}2 seconds late. With this on, Murmur records from the Mac\u{2019}s own microphone instead and the headphones keep playing normally. Applies when the microphone is set to System default.")
+                .font(.caption).foregroundColor(.secondary)
         }
         .onAppear { devices.refreshDeviceList() }
     }

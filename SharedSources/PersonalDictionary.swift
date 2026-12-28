@@ -37,6 +37,46 @@ public enum PersonalDictionary {
             .reduce(text) { result, entry in replaceWholeWords(entry.spoken, with: entry.written, in: result) }
     }
 
+    /// Word entries for the find-and-replace pairs of the old `config.json`. Pairs that differ
+    /// only in capitals become one entry (matching ignores case), preferring the written form
+    /// with capitals; a sentence-ending mark both sides share is dropped, since entries match
+    /// whole words and the mark stays in the text.
+    public static func entries(fromReplacements replacements: [String: String]) -> [DictionaryEntry] {
+        var chosen: [String: (spoken: String, written: String)] = [:]
+        for (find, replace) in replacements.sorted(by: { $0.key < $1.key }) {
+            var spoken = find.trimmingCharacters(in: .whitespaces)
+            var written = replace.trimmingCharacters(in: .whitespaces)
+            while let last = spoken.last, ".!?,".contains(last), written.last == last {
+                spoken.removeLast(); written.removeLast()
+            }
+            guard !spoken.isEmpty, !written.isEmpty, normalized(spoken) != normalized(written) || spoken != written else { continue }
+            let key = normalized(spoken)
+            if let existing = chosen[key], preferred(existing.written, over: written) { continue }
+            chosen[key] = (spoken, written)
+        }
+        return chosen.keys.sorted().map { DictionaryEntry(kind: .word, spoken: chosen[$0]!.spoken, written: chosen[$0]!.written) }
+    }
+
+    /// Between two spellings of one entry: real capitals ("Claude Code") beat lowercase, but
+    /// a capital that only starts a sentence ("Let's make…") loses to the plain form.
+    private static func preferred(_ a: String, over b: String) -> Bool {
+        func sentenceCase(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst().lowercased() }
+        let aCaps = a != a.lowercased(), bCaps = b != b.lowercased()
+        if aCaps == bCaps { return true }
+        let capped = aCaps ? a : b
+        let onlyStartsSentence = capped == sentenceCase(capped) && capped.dropFirst() == capped.lowercased().dropFirst()
+        return onlyStartsSentence ? !aCaps : aCaps
+    }
+
+    /// The words for Parakeet to listen for: each written form with the misheard forms that map to it.
+    public static func boostTerms(_ entries: [DictionaryEntry]) -> [VocabularyBooster.Term] {
+        let words = entries.filter { $0.kind == .word && !$0.written.isEmpty }
+        let grouped = Dictionary(grouping: words, by: \.written)
+        return grouped.keys.sorted().map { written in
+            VocabularyBooster.Term(written: written, misheard: grouped[written]!.map(\.spoken).filter { !$0.isEmpty })
+        }
+    }
+
     /// Spellings the cleanup model should keep exactly.
     public static func vocabulary(_ entries: [DictionaryEntry]) -> [String] {
         Array(Set(entries.filter { $0.kind == .word }.map(\.written))).sorted()
@@ -47,10 +87,11 @@ public enum PersonalDictionary {
     }
 
     static func replaceWholeWords(_ phrase: String, with replacement: String, in text: String) -> String {
-        // Words in the phrase may be separated by any run of spaces or punctuation the speech model put in.
+        // Words in the phrase may be separated by spaces, hyphens, dots, underscores or apostrophes,
+        // however the speech model wrote them: "cloud.md", "cloud md", "let's".
         let words = phrase.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !words.isEmpty,
-              let regex = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + words.joined(separator: "[\\s\\-]+") + "(?![\\p{L}\\p{N}])",
+              let regex = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + words.joined(separator: "[\\s\\-._'’]+") + "(?![\\p{L}\\p{N}])",
                                                    options: [.caseInsensitive]) else { return text }
         let template = NSRegularExpression.escapedTemplate(for: replacement)
         return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)

@@ -32,5 +32,25 @@
 	<string>Murmur needs screen recording access to capture screen content for transcription.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Murmur talks to other apps to paste transcriptions, drive editors, and read the front browser tab address so dictation modes can match websites.</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Add to Murmur Dictionary</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>addToDictionary</string>
+			<key>NSPortName</key>
+			<string>Murmur</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+	</array>
 </dict>
 </plist>

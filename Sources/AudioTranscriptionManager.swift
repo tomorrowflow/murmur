@@ -13,12 +13,15 @@ protocol AudioTranscriptionManagerDelegate: AnyObject {
     func transcriptionDidFail(error: String)
     func recordingWasCancelled()
     func recordingWasSkippedDueToSilence()
+    /// A dictation cancelled with Escape, transcribed anyway to keep in History.
+    func cancelledTranscriptionDidComplete(text: String, audioDurationSeconds: Double)
     /// The live preview's latest partial transcript while recording.
     func liveTranscriptDidUpdate(_ text: String)
 }
 
 extension AudioTranscriptionManagerDelegate {
     func liveTranscriptDidUpdate(_ text: String) {}
+    func cancelledTranscriptionDidComplete(text: String, audioDurationSeconds: Double) {}
 }
 
 class AudioTranscriptionManager {
@@ -39,7 +42,18 @@ class AudioTranscriptionManager {
 
     // Recording state
     var isRecording: Bool { recorder.isRecording }
-    private var escapeKeyMonitor: Any?
+    /// Between the end of a recording and its transcript.
+    private(set) var isProcessing = false
+    /// Cancelled with Escape: the transcript is dropped (`.drop`) or only kept in History.
+    private enum Cancelled { case drop, keepInHistory }
+    /// Counts recordings, so a cancel sticks to the recording it was meant for even if
+    /// the next one starts before this one's transcript is done.
+    private var recordingNumber = 0
+    private var transcribingNumber = 0
+    private var cancelledRecordings: [Int: Cancelled] = [:]
+    private var cancelled: Cancelled? { cancelledRecordings[transcribingNumber] }
+    /// Who hears about the transcript's progress: nobody once the dictation was cancelled.
+    private var progressDelegate: AudioTranscriptionManagerDelegate? { cancelled == nil ? delegate : nil }
     /// Held while recording so the Mac doesn't sleep mid-dictation.
     private var sleepAssertion: IOPMAssertionID = 0
 
@@ -98,7 +112,6 @@ class AudioTranscriptionManager {
     private func abandonSession(reason: String) {
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
-        removeEscapeKeyMonitor()
         releaseSleepAssertion()
         endLivePreview()
         delegate?.transcriptionDidFail(error: reason)
@@ -154,18 +167,7 @@ class AudioTranscriptionManager {
             return
         }
 
-        // Set up global Escape key monitor to cancel recording
-        escapeKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                if self?.isRecording == true {
-                    print("🛑 Recording cancelled by Escape key")
-                    DispatchQueue.main.async {
-                        self?.cancelRecording()
-                    }
-                }
-            }
-        }
-
+        recordingNumber += 1
         holdSleepAssertion()
         Task { @MainActor [weak self] in
             LiveTranscriber.shared.begin { text in self?.delegate?.liveTranscriptDidUpdate(text) }
@@ -194,28 +196,49 @@ class AudioTranscriptionManager {
         Task { @MainActor in LiveTranscriber.shared.end() }
     }
 
-    private func removeEscapeKeyMonitor() {
-        if let monitor = escapeKeyMonitor {
-            NSEvent.removeMonitor(monitor)
-            escapeKeyMonitor = nil
+    /// Escape: cancels the recording or the transcript in progress. With `keepInHistory`
+    /// the audio is still transcribed, quietly, for History. False if there was nothing to cancel.
+    func cancelWithEscape(keepInHistory: Bool) -> Bool {
+        if isRecording {
+            NSLog("Dictation: cancelled with Escape while recording\(keepInHistory ? ", transcribing it for History" : "")")
+            if keepInHistory {
+                cancelledRecordings[recordingNumber] = .keepInHistory
+                stopRecording()
+                delegate?.recordingWasCancelled()
+            } else {
+                cancelRecording()
+            }
+            return true
         }
+        if isProcessing, cancelled == nil {
+            NSLog("Dictation: cancelled with Escape while transcribing\(keepInHistory ? ", keeping it for History" : "")")
+            cancelledRecordings[transcribingNumber] = keepInHistory ? .keepInHistory : .drop
+            delegate?.recordingWasCancelled()
+            return true
+        }
+        return false
     }
+
 
     func stopRecording() {
         // AppKit and playback state stay on main; the recorder serializes its teardown behind
         // any start still in flight, so releasing the key mid-warm-up still stops cleanly.
-        removeEscapeKeyMonitor()
         releaseSleepAssertion()
         endLivePreview()
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
 
+        let number = recordingNumber
         recorder.stop { [weak self] samples in
             guard let self = self else { return }
             print("\u{23F9} Recording stopped")
             print("Captured \(samples.count) audio samples")
             Task { @MainActor in
+                self.isProcessing = true
+                self.transcribingNumber = number
                 await self.processRecording(samples: samples)
+                self.cancelledRecordings[number] = nil
+                self.isProcessing = false
             }
         }
     }
@@ -228,7 +251,6 @@ class AudioTranscriptionManager {
     func cancelRecording(asSilence: Bool = false) {
         AudioDucker.shared.restore()
         MediaRemoteController.shared.resumeIfWePaused()
-        removeEscapeKeyMonitor()
         releaseSleepAssertion()
         endLivePreview()
         recorder.cancel()
@@ -248,7 +270,7 @@ class AudioTranscriptionManager {
         guard !samples.isEmpty else {
             print("No audio recorded")
             // Nothing to transcribe; ensure UI resets
-            delegate?.recordingWasSkippedDueToSilence()
+            progressDelegate?.recordingWasSkippedDueToSilence()
             return
         }
 
@@ -260,7 +282,7 @@ class AudioTranscriptionManager {
         let minDurationSeconds: Double = 0.60
         if durationSeconds < minDurationSeconds {
             print("Recording too short (\(String(format: "%.2f", durationSeconds))s). Skipping transcription.")
-            delegate?.recordingWasSkippedDueToSilence()
+            progressDelegate?.recordingWasSkippedDueToSilence()
             return
         }
 
@@ -275,7 +297,7 @@ class AudioTranscriptionManager {
         if db < silenceThreshold {
             print("Audio too quiet (RMS: \(rms), dB: \(db)). Skipping transcription.")
             // Reset the status bar icon when skipping quiet audio
-            delegate?.recordingWasSkippedDueToSilence()
+            progressDelegate?.recordingWasSkippedDueToSilence()
             return
         }
 
@@ -289,7 +311,7 @@ class AudioTranscriptionManager {
         }
 
         // Start transcription
-        delegate?.transcriptionDidStart()
+        progressDelegate?.transcriptionDidStart()
         isTranscribing = true
 
         // Route to appropriate transcriber based on selected engine
@@ -313,7 +335,7 @@ class AudioTranscriptionManager {
         guard let whisperKit = ModelStateManager.shared.loadedWhisperKit else {
             print("WhisperKit not initialized - please select and download a model in Settings")
             isTranscribing = false
-            delegate?.transcriptionDidFail(error: "No WhisperKit model loaded. Please select a model in Settings.")
+            progressDelegate?.transcriptionDidFail(error: "No WhisperKit model loaded. Please select a model in Settings.")
             return
         }
 
@@ -367,12 +389,12 @@ class AudioTranscriptionManager {
                 // "Transcribing" and `sttPushToTalkActive` never clears, so
                 // `isAudioBusy()` blocks every queued recap until relaunch.
                 print("WhisperKit returned no segments — treating as silence")
-                delegate?.recordingWasSkippedDueToSilence()
+                progressDelegate?.recordingWasSkippedDueToSilence()
             }
         } catch {
             print("WhisperKit transcription error: \(error)")
             isTranscribing = false
-            delegate?.transcriptionDidFail(error: "Transcription failed: \(error.localizedDescription)")
+            progressDelegate?.transcriptionDidFail(error: "Transcription failed: \(error.localizedDescription)")
         }
     }
 
@@ -388,7 +410,7 @@ class AudioTranscriptionManager {
               transcriber.isReady else {
             print("Parakeet not initialized - please select Parakeet in Settings and wait for model to load")
             isTranscribing = false
-            delegate?.transcriptionDidFail(error: "No Parakeet model loaded. Please wait for model to download in Settings.")
+            progressDelegate?.transcriptionDidFail(error: "No Parakeet model loaded. Please wait for model to download in Settings.")
             return
         }
 
@@ -409,14 +431,14 @@ class AudioTranscriptionManager {
         do {
             // Serialize shared-model access with background call transcription.
             let transcription = try await TranscriptionEngineGate.shared.run {
-                try await transcriber.transcribe(audioSamples: paddedBuffer)
+                try await transcriber.transcribe(audioSamples: paddedBuffer, vocabulary: VocabularyBooster.dictionaryTerms)
             }
             isTranscribing = false
             handleTranscriptionResult(transcription, samples: samples)
         } catch {
             print("Parakeet transcription error: \(error)")
             isTranscribing = false
-            delegate?.transcriptionDidFail(error: "Transcription failed: \(error.localizedDescription)")
+            progressDelegate?.transcriptionDidFail(error: "Transcription failed: \(error.localizedDescription)")
         }
     }
 
@@ -426,14 +448,14 @@ class AudioTranscriptionManager {
         let durationSeconds = Double(samples.count) / sampleRate
         if STTHallucinationFilter.isLikelyHallucination(transcription, audioDurationSeconds: durationSeconds) {
             print("Skipping likely hallucination on short audio (\(String(format: "%.2f", durationSeconds))s): \"\(transcription)\"")
-            delegate?.recordingWasSkippedDueToSilence()
+            progressDelegate?.recordingWasSkippedDueToSilence()
             return
         }
         if !transcription.isEmpty {
             finishTranscription(transcription, durationSeconds: durationSeconds)
         } else {
             print("No transcription generated (possibly silence)")
-            delegate?.recordingWasSkippedDueToSilence()
+            progressDelegate?.recordingWasSkippedDueToSilence()
         }
     }
 
@@ -444,6 +466,15 @@ class AudioTranscriptionManager {
 
     private func finishTranscription(_ rawText: String, durationSeconds: Double) {
         let transcription = TextReplacements.shared.processText(rawText)
+        switch cancelled {
+        case .drop?:
+            return
+        case .keepInHistory?:
+            delegate?.cancelledTranscriptionDidComplete(text: transcription, audioDurationSeconds: max(durationSeconds, recordedSeconds))
+            return
+        case nil:
+            break
+        }
         print("Transcription: \"\(transcription)\"")
         // The delegate writes history once it knows the final (possibly refined) text.
         delegate?.transcriptionDidComplete(text: transcription, audioDurationSeconds: max(durationSeconds, recordedSeconds))

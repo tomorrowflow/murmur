@@ -139,6 +139,10 @@ struct ReadAloudVoiceSection: View {
     }
 
     private var footer: String {
+        engineFooter + " Claude Code recaps, OpenClaw and Draft Editing use this voice unless you pick another on their pages."
+    }
+
+    private var engineFooter: String {
         switch model.engine {
         case .kokoro:
             return "Kokoro is downloaded under Models. It reads English best."

@@ -411,9 +411,7 @@ public class AudioDeviceManager: ObservableObject {
     ///   default is only put back once every holder has released it.
     @discardableResult
     public func applyInputDeviceOverrideIfNeeded(owner: AnyObject) -> String? {
-        guard !useSystemDefaultInput,
-              let selectedUID = selectedInputDeviceUID,
-              let deviceID = getAudioDeviceID(for: selectedUID) else { return nil }
+        guard let (deviceID, deviceName) = recordingInputDevice() else { return nil }
 
         let current = getSystemDefaultInputDeviceID()
 
@@ -444,7 +442,41 @@ public class AudioDeviceManager: ObservableObject {
         }
         overrideLock.unlock()
 
-        return inputDevicesSnapshot.first { $0.uid == selectedUID }?.name ?? selectedUID
+        return deviceName
+    }
+
+    /// Record from the Mac's own microphone while Bluetooth headphones are the input, so
+    /// they keep playing in full quality: opening their mic switches them to the headset
+    /// profile (mono, muffled) and costs 1–2 s at the start of every recording.
+    public static let builtInMicWithBluetoothKey = "audio.builtInMicWithBluetooth"
+
+    public var prefersBuiltInMicWithBluetooth: Bool {
+        userDefaults.object(forKey: Self.builtInMicWithBluetoothKey) as? Bool ?? true
+    }
+
+    /// The device recordings should use instead of the system default, or nil to keep it:
+    /// the one picked in Settings, else the built-in mic when the default is Bluetooth.
+    private func recordingInputDevice() -> (AudioDeviceID, String)? {
+        if !useSystemDefaultInput, let uid = selectedInputDeviceUID, let id = getAudioDeviceID(for: uid) {
+            return (id, inputDevicesSnapshot.first { $0.uid == uid }?.name ?? uid)
+        }
+        guard prefersBuiltInMicWithBluetooth,
+              let current = getSystemDefaultInputDeviceID(), isBluetoothTransport(deviceID: current),
+              let builtIn = builtInMicrophoneID() else { return nil }
+        return (builtIn, getDeviceName(deviceID: builtIn) ?? "Built-in Microphone")
+    }
+
+    /// The Mac's own microphone, if it has one (a Mac mini or Mac Studio doesn't).
+    func builtInMicrophoneID() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return nil }
+        return ids.first { getTransportType(deviceID: $0) == kAudioDeviceTransportTypeBuiltIn && hasInputChannels(deviceID: $0) }
     }
 
     /// Restore the system default input device replaced by
@@ -504,14 +536,7 @@ public class AudioDeviceManager: ObservableObject {
     /// (e.g. AirPods, Bluetooth headsets). These devices need extra warmup
     /// time before the microphone is ready to capture audio.
     public func isCurrentInputDeviceBluetooth() -> Bool {
-        let deviceID: AudioDeviceID?
-        if !useSystemDefaultInput,
-           let selectedUID = selectedInputDeviceUID {
-            deviceID = getAudioDeviceID(for: selectedUID)
-        } else {
-            deviceID = getSystemDefaultInputDeviceID()
-        }
-        guard let id = deviceID else { return false }
+        guard let id = recordingInputDevice()?.0 ?? getSystemDefaultInputDeviceID() else { return false }
         return isBluetoothTransport(deviceID: id)
     }
 

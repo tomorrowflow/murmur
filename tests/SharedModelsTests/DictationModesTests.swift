@@ -125,3 +125,65 @@ final class DictationStatsTests: XCTestCase {
         XCTAssertTrue(CommandPrompt.user(instruction: "write a haiku", selection: nil).contains("no selected text"))
     }
 }
+
+final class ModeOverrideTests: XCTestCase {
+    func testStepsThroughModesThenNoModeThenRoundAgain() {
+        let a = UUID(), b = UUID()
+        XCTAssertEqual(ModeOverride.next(after: nil, in: [a, b]), .mode(a))
+        XCTAssertEqual(ModeOverride.next(after: a, in: [a, b]), .mode(b))
+        XCTAssertEqual(ModeOverride.next(after: b, in: [a, b]), .noMode)
+    }
+
+    func testUnknownCurrentStartsAtTheFirstMode() {
+        let a = UUID()
+        XCTAssertEqual(ModeOverride.next(after: UUID(), in: [a]), .mode(a))
+    }
+
+    func testWithoutModesThereIsOnlyNoMode() {
+        XCTAssertEqual(ModeOverride.next(after: nil, in: []), .noMode)
+    }
+}
+
+final class DictationContextTests: XCTestCase {
+    private let context = DictationContext(appName: "Mail", windowTitle: "Re: Budget for Q1",
+                                           selection: "Can you send the numbers by Friday?", clipboard: "IBAN DE00 1234")
+
+    func testAppAndWindowGoAlongWithAnyMode() {
+        let prompt = DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "", context: context)
+        XCTAssertTrue(prompt.contains("App: Mail"))
+        XCTAssertTrue(prompt.contains("Window: Re: Budget for Q1"))
+        XCTAssertFalse(prompt.contains("send the numbers"))
+        XCTAssertFalse(prompt.contains("IBAN"))
+    }
+
+    func testSelectionAndClipboardOnlyWhenTheModeAsks() {
+        var mode = DictationMode(name: "Email", instructions: "")
+        mode.includeSelection = true
+        let prompt = DictationPrompt.system(mode: mode, userInstructions: "", aboutMe: "", context: context)
+        XCTAssertTrue(prompt.contains("<selected>\nCan you send the numbers by Friday?\n</selected>"))
+        XCTAssertFalse(prompt.contains("IBAN"))
+        mode.includeClipboard = true
+        XCTAssertTrue(DictationPrompt.system(mode: mode, userInstructions: "", aboutMe: "", context: context).contains("IBAN"))
+    }
+
+    func testLongTextIsCut() {
+        var mode = DictationMode(name: "M", instructions: "")
+        mode.includeSelection = true
+        let long = DictationContext(selection: String(repeating: "a", count: 5000))
+        let prompt = DictationPrompt.system(mode: mode, userInstructions: "", aboutMe: "", context: long)
+        XCTAssertFalse(prompt.contains(String(repeating: "a", count: 2001)))
+        XCTAssertTrue(prompt.contains(String(repeating: "a", count: 2000) + " …"))
+    }
+
+    func testNothingToSayAddsNothing() {
+        let empty = DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: "", context: DictationContext(windowTitle: "  "))
+        XCTAssertEqual(empty, DictationPrompt.system(mode: nil, userInstructions: "", aboutMe: ""))
+    }
+
+    func testOldSavedModesDecodeWithContextOff() throws {
+        let json = #"[{"id":"\#(UUID().uuidString)","name":"Old","instructions":"","overrideDefault":false,"bundleIDs":[],"domains":[],"autoEnter":"inherit","enabled":true}]"#
+        let modes = try JSONDecoder().decode([DictationMode].self, from: Data(json.utf8))
+        XCTAssertNil(modes.first?.includeSelection)
+        XCTAssertNil(modes.first?.includeClipboard)
+    }
+}

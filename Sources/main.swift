@@ -78,6 +78,8 @@ extension KeyboardShortcuts.Name {
     static let handsFreeLock = Self("handsFreeLock")
     /// Option+Return while holding Right Option: flip whether this dictation presses Return.
     static let returnToggle = Self("returnToggle")
+    /// Option+Tab while recording: step through the modes for this dictation only.
+    static let modeCycle = Self("modeCycle")
     /// Command mode: hold (or tap to start/stop), speak an instruction for the selected text.
     static let commandMode = Self("commandMode")
 }
@@ -177,10 +179,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var sttPushToTalkStartTime: Date?
     var sttPushToTalkTargetApp: NSRunningApplication?
     var sttPushToTalkTargetWindow: AXUIElement?
+    /// A Rex pane to type into in the background instead of pasting into the window.
+    var sttPushToTalkTargetRexPane: RexPane?
     /// Host of the browser tab in front when recording started, for website modes.
     var sttPushToTalkTargetHost: String?
     var handsFreeLockRegistered = false
     var returnToggleRegistered = false
+    var modeCycleRegistered = false
+    /// The mode picked with Option+Tab for the dictation in progress; nil follows the app.
+    var sttModeOverride: ModeOverride?
+    /// App, window title and (for modes that want them) selection and clipboard, read at the start.
+    var sttContext: DictationContext?
     /// Set when the user flips Return for the dictation in progress; nil means the usual rule.
     var sttReturnOverride: Bool?
     /// Command mode in progress: where the result goes and what it edits.
@@ -211,6 +220,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     var pendingAutoRecordAfterReadAloud = false
     var recapTargetApp: NSRunningApplication?
     var recapTargetWindow: AXUIElement?
+    var recapTargetRexPane: RexPane?
+    /// Bumped by Escape; recaps that were being prepared before it are dropped.
+    var recapGeneration = 0
+    /// The cleanup in flight, and the one Escape cancelled (it is then not pasted).
+    var activeRefinement: UUID?
+    var escapedRefinement: UUID?
+    /// Where a dictation cancelled with Escape was headed, for its History entry.
+    var keptDictationApp: NSRunningApplication?
 
     // FIFO queue for Claude Code recap requests arriving via /api/v1/read-aloud.
     // Audio device is single-user: TTS → STT → paste for one recap runs to
@@ -221,6 +238,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         let autoRecordAfter: Bool
         let targetApp: NSRunningApplication?
         let targetWindow: AXUIElement?
+        let rexPane: RexPane?
     }
     var recapQueue: [QueuedRecap] = []
     var draftEditingManager: DraftEditingManager?
@@ -259,6 +277,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         // first error/status notification isn't dropped mid-authorization.
         AppNotifier.requestAuthorizationIfNeeded()
         AudioDucker.shared.recoverAfterCrash()
+
+        LLMHealth.shared.start()
+        installEscapeHandler()
+        // Load the Dictionary now: transcripts read its words from background threads, and the
+        // first load imports an old config.json.
+        _ = PersonalDictionaryStore.shared
+        NSApp.servicesProvider = DictionaryService.shared
+        NSUpdateDynamicServices()
 
         // Live preview model: load in the background so the first dictation can show text.
         if LiveTranscriber.isEnabled {
@@ -355,12 +381,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
                 // recording started in, not whatever is in front when it ends.
                 self.audioOverlay?.viewModel.resetTarget()
                 self.captureFrontmostTarget()
+                self.sttContext = self.captureDictationContext()
             }
             self.audioManager.toggleRecording()
         }
 
         setupHandsFreeLockShortcut()
         setupReturnToggleShortcut()
+        setupModeCycleShortcut()
         setupCommandModeShortcut()
 
         KeyboardShortcuts.onKeyUp(for: .showHistory) { [weak self] in
@@ -524,10 +552,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 
     
     @objc func openSettings() {
+        showSettings(page: nil)
+    }
+
+    func showSettings(page: SettingsPage?) {
         if unifiedWindow == nil {
             unifiedWindow = UnifiedManagerWindow()
         }
-        unifiedWindow?.showWindow()
+        unifiedWindow?.showWindow(page: page)
     }
 
     @objc func openStats() {
@@ -603,6 +635,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
 setvbuf(stdout, nil, _IOLBF, 0)
 
 // Create and run the app
+// Started from Finder, print() and NSLog go nowhere. When not run from a terminal, send them
+// to ~/Library/Logs/Murmur.log, starting over once it passes 10 MB.
+if isatty(STDERR_FILENO) == 0 {
+    let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Murmur.log")
+    let size = (try? FileManager.default.attributesOfItem(atPath: log.path)[.size] as? Int) ?? 0
+    let mode = size > 10_000_000 ? "w" : "a"
+    freopen(log.path, mode, stdout)
+    freopen(log.path, "a", stderr)
+    setvbuf(stdout, nil, _IOLBF, 0)
+    print("--- Murmur started \(Date()) ---")
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

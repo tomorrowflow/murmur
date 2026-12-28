@@ -396,7 +396,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         let entry = entries[row]
         let store = DictationModeStore.shared
         let mode = request.flatMap { r in store.modes.first { $0.id == r.modeID } }
-        let source = PersonalDictionary.applyWords(Backtrack.apply(entry.rawText ?? entry.text), entries: PersonalDictionaryStore.shared.entries)
+        let source = PersonalDictionary.applyWords(AppDelegate.withoutFillersAndTakeBacks(entry.rawText ?? entry.text), entries: PersonalDictionaryStore.shared.entries)
         let dictionary = PersonalDictionaryStore.shared.entries
         let system = DictationPrompt.system(mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
                                             vocabulary: PersonalDictionary.vocabulary(dictionary))

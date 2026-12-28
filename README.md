@@ -56,6 +56,7 @@ A macOS menu bar app for voice-driven work. Dictate into any window, read select
 - **Right Option** (single tap) stops the follow-up recording; the transcription pastes into the exact terminal Claude Code ran in.
 - **Parallel Claude sessions**: multiple terminal windows can trigger recaps at the same time. Murmur queues them FIFO — TTS, reply, and paste for one session runs to completion before the next starts. No audio overlap.
 - **Per-window binding**: the target window is resolved by matching the shell's cwd against each terminal window's `AXDocument` attribute — so Claude running in window B stays bound to window B, even if you're focused on window A when it responds. Works with any terminal emulator that exposes `AXDocument` (Ghostty, Terminal.app; falls back to the focused window for others).
+- **Rex panes, also over ssh and tmux**: in the Rex terminal, Murmur types into the pane itself in the background (no clipboard, no focus change), so switching tabs or apps while it works doesn't move the text. A recap from Claude Code running in tmux on another machine names its tmux session, and Murmur finds the pane `rsess` labelled `SESSION@HOST`. To bring a pane in another Rex session to the front, turn on Remote Control in Rex → Settings → General.
 - Optional LLM preprocessing rewrites gnarly assistant output (PIDs, file paths, code blocks, commit hashes, URLs) into a short spoken summary. History keeps both the raw text and the spoken summary with separate copy buttons.
 
 ### Claude Code Tool Approvals
@@ -244,21 +245,13 @@ Diagnostic test executables for this path live in `tests/test-media-remote/` and
 | WhisperKit | Varies | Good | Many | Multiple model sizes |
 | Gemini (fallback) | Cloud-dependent | Best for messy audio | Many | Auto-fallback when local returns empty |
 
-### Text Replacements
+### Dictionary (text replacements)
 
-Edit `config.json` at the repo root for common STT misrecognitions:
+Fix words the speech model keeps mishearing in **Settings → Dictionary → Words**: "Heard as" `cloud code`, "Write as" `Claude Code`. Entries match whole words in any capitals, also across dots and hyphens (`cloud.md`, `cloud-md`), and apply to dictation, OpenClaw and call transcripts. Leave "Heard as" empty to only tell the LLM cleanup a spelling.
 
-```json
-{
-  "textReplacements": {
-    "Cloud Code": "Claude Code",
-    "cloud code": "claude code",
-    "cloud.md": "CLAUDE.md"
-  }
-}
-```
+To add a word from any app, select it, right-click, and choose **Services → Add to Murmur Dictionary**.
 
-Case-sensitive; applied before paste.
+`config.json` used to hold these pairs, but an installed Murmur never found it. On first launch Murmur imports the pairs from `config.json` (in the app bundle or `~/Library/Application Support/Murmur/`) into the Dictionary once; edit them there afterwards.
 
 ### Environment
 

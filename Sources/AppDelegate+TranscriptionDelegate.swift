@@ -55,13 +55,16 @@ extension AppDelegate {
                 armUtteranceSilenceTimerIfEnabled()
             }
         }
-        if !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive {
+        // Level updates trail a cancelled recording by a few buffers; they must not bring
+        // the overlay back.
+        if audioManager.isRecording && !podcastInterruptActive && !readAloudInterruptActive && !draftEditInterruptActive {
             if useCursorAnchoredOverlay {
                 audioOverlay?.dismiss()
                 if cursorAnchoredOverlay == nil {
                     cursorAnchoredOverlay = CursorAnchoredOverlayWindow()
+                    cursorAnchoredOverlay?.viewModel.onCancel = { [weak self] in self?.cancelEverything() }
                 }
-                cursorAnchoredOverlay?.show()
+                cursorAnchoredOverlay?.show(fallbackWindow: sttPushToTalkTargetWindow)
             } else {
                 cursorAnchoredOverlay?.dismiss()
                 let overlay = ensureAudioOverlay()
@@ -159,13 +162,19 @@ extension AppDelegate {
         let promptRefinementEnabled = UserDefaults.standard.bool(forKey: "ptt.stt.promptRefinement")
         let targetApp = sttPushToTalkTargetApp
         let targetWindow = sttPushToTalkTargetWindow
+        let targetRexPane = sttPushToTalkTargetRexPane
         let targetHost = targetApp == nil ? nil : sttPushToTalkTargetHost
         let returnOverride = sttPushToTalkActive ? sttReturnOverride : nil
         sttReturnOverride = nil
+        let modeOverride = sttModeOverride
+        sttModeOverride = nil
+        let context = sttContext
+        sttContext = nil
         sttPushToTalkActive = false
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         sttPushToTalkTargetHost = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
@@ -176,10 +185,9 @@ extension AppDelegate {
 
         // "Scratch that" drops the sentence before it, without needing the LLM.
         let dictionary = PersonalDictionaryStore.shared.entries
-        let backtracked = UserDefaults.standard.object(forKey: Self.backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
-        let spoken = PersonalDictionary.applyWords(backtracked, entries: dictionary)
+        let spoken = PersonalDictionary.applyWords(Self.withoutFillersAndTakeBacks(text), entries: dictionary)
         if spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !text.isEmpty {
-            print("Dictation: everything was taken back with \"scratch that\" — nothing to paste")
+            print("Dictation: only filler sounds or taken back with \"scratch that\" — nothing to paste")
             drainRecapQueueIfIdle()
             return
         }
@@ -187,7 +195,12 @@ extension AppDelegate {
         // Without a pinned target (Cmd+Opt+C), the text lands in whatever is in front.
         let destinationApp = targetApp ?? NSWorkspace.shared.frontmostApplication
         let store = DictationModeStore.shared
-        let mode = store.match(bundleID: destinationApp?.bundleIdentifier, host: targetHost)
+        let mode: DictationMode?
+        switch modeOverride {
+        case .mode(let id)?: mode = store.modes.first { $0.id == id }
+        case .noMode?: mode = nil
+        case nil: mode = store.match(bundleID: destinationApp?.bundleIdentifier, host: targetHost)
+        }
         let dictation = Dictation(
             raw: text,
             spoken: spoken,
@@ -196,6 +209,7 @@ extension AppDelegate {
             targetApp: targetApp,
             destinationApp: destinationApp,
             targetWindow: targetWindow,
+            rexPane: targetRexPane,
             sendReturn: returnOverride ?? (mode?.autoEnter ?? .inherit).resolve(global: globalSendReturn)
         )
         if let mode { print("Dictation mode: \(mode.name) (app=\(destinationApp?.bundleIdentifier ?? "-"), host=\(targetHost ?? "-"))") }
@@ -205,9 +219,9 @@ extension AppDelegate {
         // A matching mode or a translation always goes through the LLM; otherwise the old opt-in
         // cleanup for long recordings.
         if mode != nil || translateTo != nil || (promptRefinementEnabled && audioDurationSeconds > 5.0) {
-            refineAndDeliver(dictation, translating: translateTo, system: DictationPrompt.system(
+            refineAndDeliver(dictation, translating: translateTo, model: mode?.llmModel, system: DictationPrompt.system(
                 mode: mode, userInstructions: store.userInstructions, aboutMe: store.aboutMe,
-                vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo
+                vocabulary: PersonalDictionary.vocabulary(dictionary), translateTo: translateTo, context: context
             ))
         } else {
             deliver(dictation, finalText: spoken)
@@ -215,6 +229,14 @@ extension AppDelegate {
     }
 
     static let backtrackKey = "dictation.backtrack"
+    static let removeFillersKey = "dictation.removeFillers"
+
+    /// The transcript after "scratch that" and with um/uh/ähm removed, each if turned on.
+    static func withoutFillersAndTakeBacks(_ text: String) -> String {
+        let defaults = UserDefaults.standard
+        let backtracked = defaults.object(forKey: backtrackKey) as? Bool ?? true ? Backtrack.apply(text) : text
+        return defaults.object(forKey: removeFillersKey) as? Bool ?? true ? FillerWords.remove(backtracked) : backtracked
+    }
     static let translateToKey = "dictation.translateTo"
 
     /// Everything about one finished dictation that delivery and history need.
@@ -228,14 +250,39 @@ extension AppDelegate {
         let targetApp: NSRunningApplication?
         let destinationApp: NSRunningApplication?
         let targetWindow: AXUIElement?
+        /// Set when the text goes into a Rex pane, typed in the background.
+        let rexPane: RexPane?
         let sendReturn: Bool
+    }
+
+    /// Types into the Rex pane without bringing it forward; pastes the usual way if Rex
+    /// refuses. If Rex is in front, it shows the pane so the text is in view.
+    private func typeIntoRexPane(_ text: String, pane: RexPane, d: Dictation) {
+        let rexInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == RexBridge.bundleID
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let typed = RexBridge.type(text, into: pane, pressReturn: d.sendReturn)
+            if typed && rexInFront { RexBridge.show(pane) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if typed {
+                    NSLog("Dictation: typed into Rex pane \(Self.rexPaneDetail(pane)) in the background")
+                } else {
+                    NSLog("Dictation: Rex refused, pasting instead")
+                    self.pasteTextIntoApp(text, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+                }
+            }
+        }
     }
 
     private func deliver(_ d: Dictation, finalText cleaned: String) {
         // Snippets last, so the cleanup can't reword the inserted text.
         let finalText = PersonalDictionary.applySnippets(cleaned, entries: PersonalDictionaryStore.shared.entries)
         audioOverlay?.dismiss()
-        pasteTextIntoApp(finalText, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+        if let pane = d.rexPane {
+            typeIntoRexPane(finalText, pane: pane, d: d)
+        } else {
+            pasteTextIntoApp(finalText, targetApp: d.targetApp, targetWindow: d.targetWindow, shouldSendReturn: d.sendReturn)
+        }
         showTranscriptionNotification(finalText)
         // A sent message is gone from the field; only unsent text can be corrected and learned from.
         if !d.sendReturn { CorrectionWatcher.watch(pasted: finalText, in: d.targetApp ?? d.destinationApp) }
@@ -248,11 +295,24 @@ extension AppDelegate {
 
     // MARK: - Prompt Refinement
 
-    private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, system: String) {
+    private func refineAndDeliver(_ d: Dictation, translating language: String? = nil, model: String? = nil, system: String) {
         audioOverlay?.show(state: .refining)
+        let id = UUID()
+        activeRefinement = id
         Task {
-            let result = await refined(d.spoken, system: system)
+            let result = await refined(d.spoken, model: model, system: system)
             await MainActor.run {
+                if self.activeRefinement == id { self.activeRefinement = nil }
+                if self.escapedRefinement == id {
+                    self.escapedRefinement = nil
+                    if UserDefaults.standard.bool(forKey: Self.keepCancelledKey) {
+                        TranscriptionHistory.shared.addDictationEntry(
+                            text: result ?? d.spoken, rawText: d.raw, app: d.destinationApp,
+                            durationSeconds: d.durationSeconds, modeName: d.mode?.name)
+                    }
+                    self.drainRecapQueueIfIdle()
+                    return
+                }
                 if result == nil, let language {
                     AppNotifier.notify(title: "Couldn't translate into \(language)",
                                        body: "The LLM didn't answer, so the original text was pasted. Check the LLM in Settings → Accounts.")
@@ -263,14 +323,15 @@ extension AppDelegate {
     }
 
     /// The LLM's cleanup of `raw`, or nil if it failed, timed out or came back empty.
-    private func refined(_ raw: String, system: String) async -> String? {
+    private func refined(_ raw: String, model: String?, system: String) async -> String? {
         do {
             // Bound the wait. A black-holed LLM endpoint (host asleep,
             // dropped VPN) otherwise leaves the dictation suspended forever:
             // the overlay stays on "refining", the recap queue never
             // drains, and the transcription is lost.
             let output = try await Self.withTimeout(seconds: Self.promptRefinementTimeout) {
-                try await self.promptRefinementClient.chat(system: system, user: DictationPrompt.user(transcript: raw))
+                let client = (model?.isEmpty ?? true) ? self.promptRefinementClient : LLMClient(model: model)
+                return try await client.chat(system: system, user: DictationPrompt.user(transcript: raw))
             }
             let result = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.isEmpty {
@@ -279,6 +340,11 @@ extension AppDelegate {
             }
             print("Prompt refinement: \"\(raw)\" → \"\(result)\"")
             return result
+        } catch RefinementError.timedOut {
+            print("Prompt refinement timed out — using original")
+            NotificationCenter.default.post(name: LLMClient.didFail, object: nil, userInfo: [
+                "message": "The LLM didn't answer within \(Int(Self.promptRefinementTimeout)) seconds."])
+            return nil
         } catch {
             print("Prompt refinement failed: \(error.localizedDescription) — using original")
             return nil
@@ -332,6 +398,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttSilenceTimeoutTimer?.invalidate()
         sttSilenceTimeoutTimer = nil
@@ -346,6 +413,7 @@ extension AppDelegate {
 
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }
@@ -368,12 +436,15 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
         sttSilenceTimeoutTimer?.invalidate()
         sttSilenceTimeoutTimer = nil
         cancelUtteranceSilenceTimer()
         sttHasCapturedVoice = false
+        // A hands-free recording is over too; the next press starts a new one.
+        resetRightOptionState()
         // Ensure any processing indicator is stopped
         stopTranscriptionIndicator()
         audioOverlay?.dismiss()
@@ -392,6 +463,7 @@ extension AppDelegate {
         // next queued recap proceed.
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }
@@ -415,6 +487,7 @@ extension AppDelegate {
         sttPushToTalkStartTime = nil
         sttPushToTalkTargetApp = nil
         sttPushToTalkTargetWindow = nil
+        sttPushToTalkTargetRexPane = nil
         bluetoothWarmingUp = false
         sttAutoRecordAfterRecap = false
         sttSilenceTimeoutTimer?.invalidate()
@@ -441,6 +514,7 @@ extension AppDelegate {
 
         recapTargetApp = nil
         recapTargetWindow = nil
+        recapTargetRexPane = nil
         pendingAutoRecordAfterReadAloud = false
         drainRecapQueueIfIdle()
     }

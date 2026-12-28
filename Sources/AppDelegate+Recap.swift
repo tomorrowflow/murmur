@@ -38,7 +38,8 @@ extension AppDelegate {
             pendingAutoRecordAfterReadAloud = head.autoRecordAfter
             recapTargetApp = head.targetApp
             recapTargetWindow = head.targetWindow
-            startReadAloudWithText(head.text, skipTranslation: true, sourceAppOverride: head.targetApp)
+            recapTargetRexPane = head.rexPane
+            startReadAloudWithText(head.text, skipTranslation: true, sourceAppOverride: head.targetApp, feature: .recaps)
             return
         }
         // Queue exhausted without starting playback (empty, or every entry was

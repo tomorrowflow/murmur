@@ -637,13 +637,11 @@ class DraftEditingManager {
     // MARK: - Audio Synthesis & Playback
 
     private func synthesizeSentence(_ text: String, speed: Float) async -> Data? {
-        let ttsManager = await MainActor.run { ModelStateManager.shared.loadedTtsManager }
-        guard let ttsManager = ttsManager else {
-            NSLog("[DraftEdit] Kokoro not loaded")
-            return nil
-        }
         do {
-            let audioData = try await ttsManager.synthesize(text: text, voiceSpeed: speed)
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .draftEditing, kokoroSpeed: speed) else {
+                NSLog("[DraftEdit] No speech engine ready")
+                return nil
+            }
             try Task.checkCancellation()
             return audioData
         } catch is CancellationError {

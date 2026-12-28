@@ -120,7 +120,8 @@ public class ParakeetTranscriber {
     /// Transcribe audio samples
     /// - Parameter audioSamples: Float array of audio samples at 16kHz mono
     /// - Returns: Transcribed text
-    public func transcribe(audioSamples: [Float]) async throws -> String {
+    /// - Parameter vocabulary: Dictionary words to listen for (see `VocabularyBooster`); empty skips it.
+    public func transcribe(audioSamples: [Float], vocabulary: [VocabularyBooster.Term] = []) async throws -> String {
         guard let manager = asrManager else {
             throw TranscriptionError.modelNotLoaded
         }
@@ -128,7 +129,11 @@ public class ParakeetTranscriber {
         do {
             print("Transcribing \(audioSamples.count) samples with Parakeet...")
             let result = try await manager.transcribe(audioSamples)
-            let text = result.text
+            var text = result.text
+            if !vocabulary.isEmpty, let timings = result.tokenTimings {
+                text = await VocabularyBooster.shared.rescore(
+                    transcript: text, tokenTimings: timings, samples: audioSamples, terms: vocabulary)
+            }
             print("Parakeet transcription complete: \(text)")
             return text
         } catch {

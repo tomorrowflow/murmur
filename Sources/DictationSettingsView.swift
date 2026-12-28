@@ -13,6 +13,8 @@ struct DictationSettingsView: View {
     @AppStorage("ptt.autoStopAfterSilence") private var autoStopAfterSilence = false
     @AppStorage("ptt.silenceTimeoutSeconds") private var silenceTimeoutSeconds: Double = 5.0
     @AppStorage(AppDelegate.backtrackKey) private var backtrack = true
+    @AppStorage(AppDelegate.removeFillersKey) private var removeFillers = true
+    @AppStorage(AppDelegate.keepCancelledKey) private var keepCancelled = false
     @AppStorage(AppDelegate.translateToKey) private var translateTo = ""
     @AppStorage(AudioTranscriptionManager.trimSilenceKey) private var trimSilence = true
     @AppStorage(DictationModeStore.instructionsKey) private var userInstructions = ""
@@ -61,10 +63,11 @@ struct DictationSettingsView: View {
             Section {
                 Toggle("Press Return after pasting", isOn: $sendReturn)
                 Toggle("Leave the transcript on the clipboard", isOn: $leaveOnClipboard)
+                Toggle("Keep dictations I cancel with Escape in History", isOn: $keepCancelled)
             } header: {
                 Text("Pasting")
             } footer: {
-                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied.")
+                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied. Escape stops any dictation, reading or cleanup; nothing is pasted, and a cancelled dictation is dropped unless you keep it, in which case it's transcribed in the background and saved to History only.")
             }
 
             Section {
@@ -83,6 +86,7 @@ struct DictationSettingsView: View {
 
             Section {
                 Toggle("Say \u{201C}scratch that\u{201D} to drop the sentence before it", isOn: $backtrack)
+                Toggle("Remove um, uh, hmm and \u{00E4}hm", isOn: $removeFillers)
                 Toggle("Clean up dictations longer than 5 seconds with the LLM", isOn: $promptRefinement)
                 labeledEditor("Instructions for every cleanup", text: $userInstructions,
                               placeholder: "e.g. Use British English. Write numbers as digits.")
@@ -91,7 +95,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Cleanup")
             } footer: {
-                caption("Cleanup runs through the LLM from Accounts when a mode matches, a translation is set, or the long-dictation cleanup is on. It removes filler words, fixes punctuation and follows your instructions.")
+                caption("Filler sounds are removed on this Mac, without the LLM; words that can mean something, like \u{201C}so\u{201D} or \u{201C}mhm\u{201D}, stay. The LLM cleanup from Accounts runs when a mode matches, a translation is set, or the long-dictation cleanup is on. It also removes filler words, fixes punctuation and follows your instructions.")
             }
 
             Section {
@@ -122,7 +126,7 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Modes")
             } footer: {
-                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser.")
+                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation. With the cleanup, the LLM also gets the app\u{2019}s name and the window title (the page title in a browser); the selected text and the clipboard only for modes that turn them on.")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
@@ -177,6 +181,7 @@ struct DictationSettingsView: View {
 private struct ModeEditor: View {
     @State var mode: DictationMode
     @State private var domainsText: String
+    @State private var llmModels: [String] = []
     let onSave: (DictationMode) -> Void
     let onCancel: () -> Void
 
@@ -205,6 +210,20 @@ private struct ModeEditor: View {
                     Text("Don't translate").tag("")
                     ForEach(DictationSettingsView.translationLanguages, id: \.self) { Text($0).tag($0) }
                 }
+                Picker("LLM model", selection: Binding(
+                    get: { mode.llmModel ?? "" },
+                    set: { mode.llmModel = $0.isEmpty ? nil : $0 }
+                )) {
+                    Text("Use the model from Accounts").tag("")
+                    if let current = mode.llmModel, !current.isEmpty, !llmModels.contains(current) {
+                        Text("\(current) (not on the server)").tag(current)
+                    }
+                    ForEach(llmModels, id: \.self) { Text($0).tag($0) }
+                }
+                Toggle("Give the cleanup the selected text", isOn: Binding(
+                    get: { mode.includeSelection == true }, set: { mode.includeSelection = $0 }))
+                Toggle("Give the cleanup the clipboard", isOn: Binding(
+                    get: { mode.includeClipboard == true }, set: { mode.includeClipboard = $0 }))
                 Picker("Press Return after pasting", selection: $mode.autoEnter) {
                     Text("Use global setting").tag(AutoEnter.inherit)
                     Text("Always").tag(AutoEnter.on)
@@ -254,7 +273,8 @@ private struct ModeEditor: View {
             }
             .padding()
         }
-        .frame(width: 560, height: 620)
+        .frame(width: 560, height: 680)
+        .task { llmModels = await LLMClient.listModels(baseURL: UserDefaults.standard.string(forKey: "readAloud.ollamaURL") ?? "") }
     }
 
     private func add(_ bundleID: String?) {

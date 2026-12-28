@@ -108,6 +108,9 @@ cp "$NEUTTS_DIR/neutts/voices/"*.mtv "$NEUTTS_DIR/neutts/voices/voices.json" "$N
 cp "$NEUTTS_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-LICENSE"
 cp "$NEUTTS_DIR/THIRD_PARTY_NOTICES.md" "$APP_BUNDLE/Contents/Resources/NeuTTSVoices/NEUTTS-THIRD_PARTY_NOTICES.md"
 
+# Old text replacements, imported once into the Dictionary
+cp "$SCRIPT_DIR/config.json" "$APP_BUNDLE/Contents/Resources/config.json"
+
 # Claude Code Stop hook, installed from Settings → Claude Code
 cp "$SCRIPT_DIR/scripts/claude-code/recap.sh" "$APP_BUNDLE/Contents/Resources/claude-code-recap.sh"
 
@@ -142,26 +145,41 @@ echo "🔧 Fixing rpaths..."
 BINARY="$APP_BUNDLE/Contents/MacOS/${SCHEME}"
 install_name_tool -add_rpath @executable_path/../Frameworks "$BINARY" 2>/dev/null || true
 
-# Sign individual components (we can't sign the whole .app due to symlinks at root)
-echo "🔏 Code signing..."
-if [ -d "$APP_BUNDLE/Contents/Frameworks" ]; then
-    for item in "$APP_BUNDLE/Contents/Frameworks/"*; do
-        codesign --force --deep --sign - "$item" 2>/dev/null || true
+# Sign inside-out: frameworks, then the whole bundle, so every file is sealed.
+# A real certificate keeps the app's identity the same from build to build, so macOS
+# keeps Accessibility, Microphone and Keychain approvals. Ad-hoc signing ("-") makes
+# every build a new app that has to be approved again. Order: MURMUR_SIGN_IDENTITY,
+# then a Developer ID or Apple Development certificate, then a self-signed
+# "Murmur Local" certificate, then ad hoc.
+SIGN_IDENTITY="${MURMUR_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+    for name in "Developer ID Application" "Apple Development" "Murmur Local"; do
+        SIGN_IDENTITY=$(security find-identity -p codesigning 2>/dev/null | grep "\"$name" | head -1 | awk '{print $2}')
+        [ -n "$SIGN_IDENTITY" ] && break
     done
 fi
-codesign --force --sign - "$BINARY"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+SIGN_NAME="ad hoc"
+[ "$SIGN_IDENTITY" != "-" ] && SIGN_NAME=$(security find-identity -p codesigning | grep "$SIGN_IDENTITY" | head -1 | sed 's/.*"\(.*\)".*/\1/')
+echo "🔏 Code signing: $SIGN_NAME"
+[ "$SIGN_IDENTITY" = "-" ] && echo "   (no certificate found; permissions reset with every build)"
 
-# Create symlinks at the .app root pointing to Contents/Resources/*.bundle
-# SPM's auto-generated Bundle.module accessor checks Bundle.main.bundleURL/<name>.bundle
-# For a .app, Bundle.main.bundleURL is the .app root, so we need symlinks there.
-# This MUST happen after codesigning (symlinks would cause "unsealed contents" error).
-for bundle in "$APP_BUNDLE/Contents/Resources/"*.bundle; do
-    if [ -d "$bundle" ]; then
-        BNAME="$(basename "$bundle")"
-        ln -s "Contents/Resources/$BNAME" "$APP_BUNDLE/$BNAME"
-        echo "  🔗 Symlinked: $BNAME"
-    fi
-done
+# Hardened runtime needs a team ID on every loaded framework, so only Apple-issued
+# certificates get it. Developer ID builds also get a secure timestamp, which
+# notarization requires (scripts/make-dmg.sh notarizes).
+SIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
+case "$SIGN_NAME" in
+    "Developer ID Application"*) SIGN_FLAGS+=(--options runtime --timestamp) ;;
+    "Apple Development"*) SIGN_FLAGS+=(--options runtime --timestamp=none) ;;
+esac
+if [ -d "$APP_BUNDLE/Contents/Frameworks" ]; then
+    for item in "$APP_BUNDLE/Contents/Frameworks/"*; do
+        codesign "${SIGN_FLAGS[@]}" "$item"
+    done
+fi
+codesign "${SIGN_FLAGS[@]}" --identifier com.murmur.app \
+    --entitlements "$SCRIPT_DIR/Murmur.entitlements" "$APP_BUNDLE"
+codesign --verify --strict "$APP_BUNDLE"
 
 # Clear quarantine attribute
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
@@ -250,8 +268,8 @@ open -a "$INSTALLED_APP"
 
 # Verify it came up, and tell the two failure modes apart.
 #
-# Every build carries a fresh ad-hoc signature, so macOS treats the app as a
-# brand-new binary and puts up a Keychain prompt per stored secret. Until those
+# An ad-hoc signed build (no certificate, see the signing step) is a brand-new
+# binary to macOS, which puts up a Keychain prompt per stored secret. Until those
 # are answered, startup is parked in SecItemCopyMatching on the main thread:
 # /health still answers (it runs off-main) but every main-actor route hangs.
 # That reads exactly like a broken build unless it is spelled out.
@@ -280,7 +298,7 @@ else
     echo ""
     echo "⚠️  Main-thread routes aren't answering yet — there is almost certainly a"
     echo "    Keychain dialog waiting for you. Click \"Always Allow\" on each one."
-    echo "    Cause: this build has a new ad-hoc signature, so the Keychain ACL for"
-    echo "    every stored secret has to be granted again. Startup blocks in"
+    echo "    Cause: the signature changed (ad hoc, or a new certificate), so the Keychain"
+    echo "    ACL for every stored secret has to be granted again. Startup blocks in"
     echo "    SecItemCopyMatching until then; confirm with: sample ${SCHEME} 2"
 fi

@@ -60,7 +60,9 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
             as spoken. Never summarise.
             """,
             bundleIDs: ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf",
-                        "com.jetbrains.intellij", "com.apple.dt.Xcode", "dev.zed.Zed"],
+                        "com.jetbrains.intellij", "com.jetbrains.pycharm", "com.apple.dt.Xcode", "dev.zed.Zed",
+                        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+                        "dev.warp.Warp-Stable", "com.superlogical.rex"],
             enabled: false
         ),
         DictationMode(
@@ -70,7 +72,8 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
             cues ("smiley face", "thumbs up") into emoji. No sign-off.
             """,
             bundleIDs: ["com.apple.MobileSMS", "com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp",
-                        "ru.keepcoder.Telegram", "com.hnc.Discord"],
+                        "ru.keepcoder.Telegram", "com.hnc.Discord", "org.whispersystems.signal-desktop",
+                        "com.microsoft.teams2"],
             enabled: false
         ),
         DictationMode(
@@ -79,7 +82,8 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
             Email. Courteous, semi-formal tone. Put the greeting and the sign-off on their own \
             lines and split the body into short paragraphs.
             """,
-            bundleIDs: ["com.apple.mail", "com.microsoft.Outlook", "com.superhuman.electron"],
+            bundleIDs: ["com.apple.mail", "com.microsoft.Outlook", "com.superhuman.electron",
+                        "com.readdle.SparkDesktop", "org.mozilla.thunderbird", "com.mimestream.Mimestream"],
             domains: ["mail.google.com", "outlook.office.com"],
             autoEnter: .off,
             enabled: false

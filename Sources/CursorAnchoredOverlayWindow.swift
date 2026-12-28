@@ -71,8 +71,9 @@ class CursorAnchoredOverlayWindow {
     private var panel: NSPanel?
     let viewModel = CursorAnchoredOverlayViewModel()
 
-    /// Shows the indicator under the text cursor. Apps that don't report the cursor
-    /// (terminals) get it at the bottom of `fallbackWindow`, where their prompt usually is.
+    /// Shows the indicator under the text cursor, or under the focused input field when the
+    /// app reports no cursor. Terminals get it at the bottom of `fallbackWindow`, where their
+    /// prompt usually is.
     func show(fallbackWindow: AXUIElement? = nil) {
         DispatchQueue.main.async { [self] in
             let wasVisible = viewModel.isVisible
@@ -82,10 +83,10 @@ class CursorAnchoredOverlayWindow {
             if !wasVisible {
                 viewModel.startTimer()
                 // Position once when first shown — don't reposition on every audio level update
-                if let position = Self.getCursorScreenPosition() {
-                    positionNearCursor(position)
-                } else if let frame = fallbackWindow.flatMap(Self.screenFrame(of:)) {
-                    positionNearCursor(NSPoint(x: frame.midX, y: frame.minY + 60))
+                let anchor = InsertionPoint.locate(fallbackWindow: fallbackWindow)
+                print("Indicator: anchored to \(anchor.source)")
+                if let point = anchor.point {
+                    positionNearCursor(point)
                 } else {
                     positionCenterBottom()
                 }
@@ -100,52 +101,6 @@ class CursorAnchoredOverlayWindow {
             viewModel.stopTimer()
             panel?.orderOut(nil)
         }
-    }
-
-    // MARK: - Cursor Position Detection
-
-    /// Get the screen position of the text cursor in the focused app via Accessibility API.
-    /// Returns the point just below the cursor, or nil if not available.
-    static func getCursorScreenPosition() -> NSPoint? {
-        guard let element = AXSafe.focusedElement() else { return nil }
-
-        // Try to get cursor bounds via text range
-        guard let range = AXSafe.selectedTextRange(element) else { return nil }
-
-        // Query bounds for a 1-char range at cursor position
-        var queryRange = CFRange(location: range.location, length: max(range.length, 1))
-        guard let queryRangeValue = AXValueCreate(.cfRange, &queryRange) else {
-            return nil
-        }
-
-        var boundsValue: AnyObject?
-        guard AXUIElementCopyParameterizedAttributeValue(
-            element,
-            kAXBoundsForRangeParameterizedAttribute as CFString,
-            queryRangeValue,
-            &boundsValue
-        ) == .success else {
-            return nil
-        }
-
-        var rect = CGRect.zero
-        guard AXSafe.unwrap(boundsValue, .cgRect, into: &rect) else {
-            return nil
-        }
-
-        // AX uses a top-left origin on the primary screen; convert to bottom-left.
-        guard let primary = NSScreen.screens.first else { return nil }
-        let bottomY = primary.frame.height - rect.maxY - 8  // 8px below the cursor line
-        return NSPoint(x: rect.midX, y: bottomY)
-    }
-
-    /// A window's frame in AppKit coordinates (bottom-left origin).
-    static func screenFrame(of window: AXUIElement) -> NSRect? {
-        var position = CGPoint.zero, size = CGSize.zero
-        guard AXSafe.value(window, kAXPositionAttribute, .cgPoint, into: &position),
-              AXSafe.value(window, kAXSizeAttribute, .cgSize, into: &size),
-              let primary = NSScreen.screens.first else { return nil }
-        return NSRect(x: position.x, y: primary.frame.height - position.y - size.height, width: size.width, height: size.height)
     }
 
     // MARK: - Positioning

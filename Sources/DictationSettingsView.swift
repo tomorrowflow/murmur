@@ -182,6 +182,7 @@ private struct ModeEditor: View {
     @State var mode: DictationMode
     @State private var domainsText: String
     @State private var llmModels: [String] = []
+    @State private var skills: [SkillInfo] = []
     let onSave: (DictationMode) -> Void
     let onCancel: () -> Void
 
@@ -230,6 +231,8 @@ private struct ModeEditor: View {
                     Text("Never").tag(AutoEnter.off)
                 }
 
+                SkillSection(mode: $mode, skills: skills)
+
                 Section("Apps") {
                     ForEach(mode.bundleIDs, id: \.self) { id in
                         HStack {
@@ -275,6 +278,7 @@ private struct ModeEditor: View {
         }
         .frame(width: 560, height: 680)
         .task { llmModels = await LLMClient.listModels(baseURL: UserDefaults.standard.string(forKey: "readAloud.ollamaURL") ?? "") }
+        .task { skills = await Task.detached { SkillCatalog.discover() }.value }
     }
 
     private func add(_ bundleID: String?) {
@@ -344,5 +348,101 @@ struct LiveModelStatus: View {
                 Button(live.isDownloaded ? "Load" : "Download") { Task { await live.prepare() } }
             }
         }
+    }
+}
+
+/// Picks an agent skill for a mode, the reference files that go along, and its checker script.
+private struct SkillSection: View {
+    @Binding var mode: DictationMode
+    let skills: [SkillInfo]
+
+    private var selected: SkillInfo? { skills.first { $0.folder.path == mode.skill?.folder } }
+
+    var body: some View {
+        Section {
+            Picker("Skill", selection: Binding(
+                get: { mode.skill?.folder ?? "" },
+                set: { mode.skill = $0.isEmpty ? nil : ModeSkill(folder: $0) }
+            )) {
+                Text("None").tag("")
+                if let folder = mode.skill?.folder, selected == nil {
+                    Text("\(URL(fileURLWithPath: folder).lastPathComponent) (not found)").tag(folder)
+                }
+                ForEach(skills) { skill in
+                    let shared = skills.filter { $0.name == skill.name }.count > 1
+                    Text(shared ? "\(skill.name) (\(skill.source))" : skill.name).tag(skill.folder.path)
+                }
+            }
+            if let skill = selected {
+                if !skill.description.isEmpty {
+                    Text(skill.description).font(.caption).foregroundColor(.secondary).lineLimit(3)
+                }
+                if !skill.references.isEmpty {
+                    DisclosureGroup("Files to send along (\(mode.skill?.references.count ?? 0) of \(skill.references.count))") {
+                        ForEach(skill.references, id: \.self) { file in
+                            Toggle(isOn: referenceBinding(file)) {
+                                HStack {
+                                    Text(file)
+                                    Spacer()
+                                    Text(Self.size(of: skill.folder.appendingPathComponent(file)))
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Adds about \(promptTokens(skill)) tokens to each dictation's prompt.")
+                    .font(.caption).foregroundColor(.secondary)
+                Picker("Check the draft with", selection: Binding(
+                    get: { mode.skill?.checkScript ?? "" },
+                    set: { mode.skill?.checkScript = $0.isEmpty ? nil : $0 }
+                )) {
+                    Text("Don't check").tag("")
+                    ForEach(skill.scripts, id: \.self) { Text($0).tag($0) }
+                }
+                .disabled(skill.scripts.isEmpty)
+                if mode.skill?.checkScript != nil {
+                    TextField("Arguments", text: Binding(
+                        get: { mode.skill?.checkArguments.joined(separator: " ") ?? "" },
+                        set: { mode.skill?.checkArguments = $0.split(separator: " ").map(String.init) }
+                    ))
+                }
+            }
+        } header: {
+            Text("Skill")
+        } footer: {
+            Text("""
+            A skill's instructions (its SKILL.md) shape this mode's text. With a check, Murmur runs the \
+            script on every draft with the text on standard input. Exit code 1 with output means \
+            findings, and the LLM gets one round to fix them. Scripts run on your Mac, up to 10 seconds.
+            """)
+            .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    private func referenceBinding(_ file: String) -> Binding<Bool> {
+        Binding(
+            get: { mode.skill?.references.contains(file) == true },
+            set: { on in
+                guard var skill = mode.skill else { return }
+                skill.references.removeAll { $0 == file }
+                if on { skill.references.append(file) }
+                mode.skill = skill
+            }
+        )
+    }
+
+    private func promptTokens(_ skill: SkillInfo) -> Int {
+        let files = ["SKILL.md"] + (mode.skill?.references ?? [])
+        let bytes = files.reduce(0) { $0 + Self.bytes(of: skill.folder.appendingPathComponent($1)) }
+        return (bytes / 4 / 100) * 100
+    }
+
+    private static func bytes(of url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
+
+    private static func size(of url: URL) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes(of: url)), countStyle: .file)
     }
 }

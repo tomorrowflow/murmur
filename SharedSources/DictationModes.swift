@@ -34,6 +34,8 @@ public struct DictationMode: Codable, Identifiable, Equatable, Sendable {
     public var includeSelection: Bool?
     /// Give the cleanup what was on the clipboard when recording started (nil: off).
     public var includeClipboard: Bool?
+    /// An agent skill whose instructions shape this mode's text (nil: none).
+    public var skill: ModeSkill?
 
     public init(
         id: UUID = UUID(), name: String, instructions: String, overrideDefault: Bool = false,
@@ -175,6 +177,7 @@ public enum DictationPrompt {
         if let mode, !mode.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parts.append("Style for this context (\(mode.name)), which takes precedence over the rules above:\n\(mode.instructions)")
         }
+        if let skill = mode?.skill, let section = SkillPrompt.section(for: skill) { parts.append(section) }
         let about = aboutMe.trimmingCharacters(in: .whitespacesAndNewlines)
         if !about.isEmpty {
             parts.append("Background about the speaker, only for spelling names and terms correctly:\n\(about)")

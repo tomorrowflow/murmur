@@ -300,7 +300,13 @@ extension AppDelegate {
         let id = UUID()
         activeRefinement = id
         Task {
-            let result = await refined(d.spoken, model: model, system: system)
+            let cleaned = await refined(d.spoken, user: DictationPrompt.user(transcript: d.spoken), model: model, system: system)
+            let result: String?
+            if let draft = cleaned, let skill = d.mode?.skill, skill.checkScript != nil {
+                result = await checkedAndRevised(draft, skill: skill, model: model, system: system)
+            } else {
+                result = cleaned
+            }
             await MainActor.run {
                 if self.activeRefinement == id { self.activeRefinement = nil }
                 if self.escapedRefinement == id {
@@ -322,8 +328,27 @@ extension AppDelegate {
         }
     }
 
-    /// The LLM's cleanup of `raw`, or nil if it failed, timed out or came back empty.
-    private func refined(_ raw: String, model: String?, system: String) async -> String? {
+    /// Runs the mode skill's checker on the draft; on findings the LLM gets one round to fix
+    /// them. Any failure keeps the draft, so a broken script never costs the dictation.
+    private func checkedAndRevised(_ draft: String, skill: ModeSkill, model: String?, system: String) async -> String {
+        let name = URL(fileURLWithPath: skill.folder).lastPathComponent
+        switch await SkillCheck.run(skill, draft: draft) {
+        case .clean:
+            print("Skill \(name): check found nothing")
+            return draft
+        case .findings(let findings):
+            print("Skill \(name): check found \(findings.split(separator: "\n").count) line(s) — revising")
+            return await refined(draft, user: SkillPrompt.revision(draft: draft, findings: findings),
+                                 model: model, system: system) ?? draft
+        case .failed(let reason):
+            print("Skill \(name): check failed (\(reason)) — keeping the draft")
+            return draft
+        }
+    }
+
+    /// The LLM's answer to `user` (the cleanup of `raw`, or a revision of it), or nil if it
+    /// failed, timed out or came back empty.
+    private func refined(_ raw: String, user: String, model: String?, system: String) async -> String? {
         do {
             // Bound the wait. A black-holed LLM endpoint (host asleep,
             // dropped VPN) otherwise leaves the dictation suspended forever:
@@ -331,7 +356,7 @@ extension AppDelegate {
             // drains, and the transcription is lost.
             let output = try await Self.withTimeout(seconds: Self.promptRefinementTimeout) {
                 let client = (model?.isEmpty ?? true) ? self.promptRefinementClient : LLMClient(model: model)
-                return try await client.chat(system: system, user: DictationPrompt.user(transcript: raw))
+                return try await client.chat(system: system, user: user)
             }
             let result = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if result.isEmpty {

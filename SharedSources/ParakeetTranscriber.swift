@@ -141,6 +141,13 @@ public class ParakeetTranscriber {
         }
     }
 
+    /// A plain transcript for internal checks: no dictionary boost and no log lines.
+    /// Nil when v3 (the multilingual model) isn't loaded or the call fails.
+    public func multilingualTranscript(of audioSamples: [Float]) async -> String? {
+        guard loadedVersion == .v3, let manager = asrManager else { return nil }
+        return try? await manager.transcribe(audioSamples).text
+    }
+
     /// Check if a model is loaded and ready
     public var isReady: Bool {
         return asrManager != nil && loadingState == .loaded

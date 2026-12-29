@@ -85,12 +85,25 @@ final class LiveTranscriber: ObservableObject {
         Task { await mgr.cleanup() }
     }
 
+    /// A non-English language heard in the last session. The next session keeps its live text
+    /// hidden until the check below confirms English, so German speech never flashes nonsense.
+    private var lastOtherLanguage: String?
+
+    /// Seconds of audio after which the language is checked, until one check is sure.
+    nonisolated static let languageChecks: [Double] = [3, 6, 9]
+
     /// Starts a session. `onText` gets each new partial transcript on the main actor.
     /// Returns false when the preview is off or the model isn't loaded yet.
+    ///
+    /// The preview model only knows English. When Parakeet v3 is loaded, the first seconds are
+    /// also transcribed with it and their language checked; for any other language the preview
+    /// stops and `onText` gets a notice instead. The pasted text is unaffected either way.
     @discardableResult
     func begin(onText: @escaping @MainActor (String) -> Void) -> Bool {
         end()
         guard Self.isEnabled, let mgr = manager else { return false }
+        let parakeet = ModelStateManager.shared.loadedParakeetTranscriber
+        let startHidden = parakeet != nil && lastOtherLanguage != nil
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
         session.withLock { $0 = continuation }
         let before = previous
@@ -98,7 +111,39 @@ final class LiveTranscriber: ObservableObject {
             await before?.value
             try? await mgr.reset()
             var shown = ""
+            var hidden = startHidden
+            var heard = [Float]()
+            var pendingChecks = parakeet == nil ? [] : Self.languageChecks
+            var stopped = false
             for await samples in stream {
+                if stopped { continue }
+                if let parakeet, let next = pendingChecks.first {
+                    heard += samples
+                    if Double(heard.count) >= next * 16000 {
+                        pendingChecks.removeFirst()
+                        let verdict = SpokenLanguage.verdict(for: await parakeet.multilingualTranscript(of: heard) ?? "")
+                        switch verdict {
+                        case .other(let code, let name):
+                            print("Live text: \(name) detected — preview stopped")
+                            stopped = true
+                            await MainActor.run {
+                                LiveTranscriber.shared.lastOtherLanguage = code
+                                onText("\(name) detected. Live text only works for English, so your text appears when you stop.")
+                            }
+                            continue
+                        case .english:
+                            pendingChecks = []
+                            await MainActor.run { LiveTranscriber.shared.lastOtherLanguage = nil }
+                        case .unsure:
+                            break
+                        }
+                        if hidden, verdict == .english || pendingChecks.isEmpty {
+                            hidden = false
+                            let text = shown
+                            await MainActor.run { onText(text) }
+                        }
+                    }
+                }
                 do {
                     try await mgr.appendAudio(Self.buffer(samples))
                     try await mgr.processBufferedAudio()
@@ -106,7 +151,7 @@ final class LiveTranscriber: ObservableObject {
                 let text = await mgr.getPartialTranscript().trimmingCharacters(in: .whitespacesAndNewlines)
                 if text != shown {
                     shown = text
-                    await MainActor.run { onText(text) }
+                    if !hidden { await MainActor.run { onText(text) } }
                 }
             }
         }

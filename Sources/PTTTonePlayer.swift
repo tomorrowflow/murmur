@@ -19,10 +19,20 @@ class PTTTonePlayer {
 
     private init() {}
 
-    // Silence prepended before any Bluetooth tone so the output device has
-    // time to wake up AND so the tone doesn't arrive before the user has
-    // registered the interaction. AirPods in particular need a long lead-in.
-    private let bluetoothLeadInSecs: Double = 1.0
+    /// Silence put before a tone on an idle Bluetooth output, so the headphones are awake when
+    /// the tone itself arrives. Not needed when something is already playing on them.
+    private let idleBluetoothWakeSecs: Double = 0.3
+
+    private func leadIn() -> Double {
+        let devices = AudioDeviceManager.shared
+        return devices.isCurrentOutputDeviceBluetooth() && !devices.isCurrentOutputRunning() ? idleBluetoothWakeSecs : 0
+    }
+
+    /// Headphones can't play into the microphone, so recording starts together with the tone.
+    /// On speakers it starts once the tone is over, so the beep stays out of the recording.
+    private func delayBeforeRecording(toneDuration: Double) -> TimeInterval {
+        AudioDeviceManager.shared.isCurrentOutputHeadphones() ? 0 : toneDuration + postToneBufferSecs
+    }
 
     /// Extra buffer after the tone ends before callers should start recording.
     /// The AVAudioPlayer finishes playback slightly before the bytes hit the
@@ -38,20 +48,17 @@ class PTTTonePlayer {
 
     /// Play a short rising two-tone beep (recording started).
     func playStartTone() {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        playTone(frequencies: [880, 1175], noteDuration: startToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
+        playTone(frequencies: [880, 1175], noteDuration: startToneNoteDuration, prependSilence: leadIn())
     }
 
     /// Play a short falling single-tone beep (recording stopped).
     func playStopTone() {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        playTone(frequencies: [784], noteDuration: stopToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
+        playTone(frequencies: [784], noteDuration: stopToneNoteDuration, prependSilence: leadIn())
     }
 
     /// Play a confirmation chirp (podcast interrupt received, processing started).
     func playInterruptTone() {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        playTone(frequencies: [660, 880, 660], noteDuration: interruptToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
+        playTone(frequencies: [660, 880, 660], noteDuration: interruptToneNoteDuration, prependSilence: leadIn())
     }
 
     /// Play a distinct three-note ascending chirp used when the OpenClaw mic
@@ -59,28 +66,18 @@ class PTTTonePlayer {
     /// start tone so the user can tell at a glance whether they triggered the
     /// mic or the system did.
     func playOpenClawFollowUpTone() {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        playTone(frequencies: [988, 1318, 1568], noteDuration: followUpToneNoteDuration, prependSilence: bluetooth ? bluetoothLeadInSecs : 0)
+        playTone(frequencies: [988, 1318, 1568], noteDuration: followUpToneNoteDuration, prependSilence: leadIn())
     }
 
     /// Delay callers should wait after `playOpenClawFollowUpTone()` before
     /// opening the mic, mirroring `startToneDelayBeforeRecording()`.
     func openClawFollowUpToneDelayBeforeRecording() -> TimeInterval {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        let leadIn = bluetooth ? bluetoothLeadInSecs : 0
-        let toneDuration = 3 * followUpToneNoteDuration
-        return leadIn + toneDuration + postToneBufferSecs
+        delayBeforeRecording(toneDuration: 3 * followUpToneNoteDuration)
     }
 
-    /// How long callers should wait after `playStartTone()` before opening the
-    /// microphone. On Bluetooth this covers the lead-in silence + note
-    /// duration + a small buffer so the tone is not cut when the output device
-    /// switches from A2DP to HFP.
+    /// How long callers should wait after `playStartTone()` before opening the microphone.
     func startToneDelayBeforeRecording() -> TimeInterval {
-        let bluetooth = AudioDeviceManager.shared.isCurrentOutputDeviceBluetooth()
-        let leadIn = bluetooth ? bluetoothLeadInSecs : 0
-        let toneDuration = 2 * startToneNoteDuration
-        return leadIn + toneDuration + postToneBufferSecs
+        delayBeforeRecording(toneDuration: 2 * startToneNoteDuration)
     }
 
     private func playTone(frequencies: [Double], noteDuration: Double, prependSilence: Double = 0) {

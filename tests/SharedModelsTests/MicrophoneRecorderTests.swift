@@ -2,12 +2,12 @@ import XCTest
 @testable import SharedModels
 
 /// Covers the session state machine — the part that runs before any microphone is touched.
-/// The engine bring-up itself needs real audio hardware and is not exercised here; these
-/// tests use a `gate` that is never fired, so `AVAudioEngine` is never constructed.
-final class AudioEngineRecorderTests: XCTestCase {
+/// Opening the microphone needs real audio hardware and is not exercised here; these
+/// tests use a `gate` that is never fired, so the microphone is never opened.
+final class MicrophoneRecorderTests: XCTestCase {
 
-    private func makeRecorder() -> AudioEngineRecorder {
-        AudioEngineRecorder(configuration: .init(label: "test", targetSampleRate: 16000))
+    private func makeRecorder() -> MicrophoneRecorder {
+        MicrophoneRecorder(configuration: .init(label: "test", targetSampleRate: 16000))
     }
 
     func testStartFlipsIsRecordingSynchronously() {

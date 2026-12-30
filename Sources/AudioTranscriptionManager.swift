@@ -28,7 +28,7 @@ class AudioTranscriptionManager {
     weak var delegate: AudioTranscriptionManagerDelegate?
     
     /// Owns the AVAudioEngine, its input tap, the sample buffer and Bluetooth recovery.
-    private let recorder = AudioEngineRecorder(
+    private let recorder = MicrophoneRecorder(
         configuration: .init(label: "stt", targetSampleRate: 16000)
     )
 

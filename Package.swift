@@ -82,11 +82,8 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "ObjCExceptionCatcher",
-            path: "ObjCSupport"),
-        .target(
             name: "SharedModels",
-            dependencies: ["WhisperKit", "FluidAudio", "ObjCExceptionCatcher",
+            dependencies: ["WhisperKit", "FluidAudio",
                            .product(name: "NeuTTS", package: "NeuTTS")],
             path: "SharedSources"),
         .executableTarget(

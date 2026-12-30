@@ -357,24 +357,7 @@ public class AudioDeviceManager: ObservableObject {
         return deviceID
     }
 
-    // MARK: - Default input device override
-
-    /// The system default input that was in effect before
-    /// `applyInputDeviceOverrideIfNeeded()` replaced it, kept so the override
-    /// can be undone when recording ends instead of permanently hijacking the
-    /// user's default microphone for every other app.
-    private var savedDefaultInputDeviceID: AudioDeviceID?
-
-    /// Guards the override state. Apply/restore run on each recorder's private
-    /// engine queue, and there is more than one recorder.
-    private let overrideLock = NSLock()
-
-    /// Recorders that currently hold the override. The override is global but
-    /// was restored per-recorder: stopping an STT recording while an OpenClaw
-    /// recording was still capturing switched the system default input back
-    /// underneath it. The saved default is only restored once the last holder
-    /// lets go.
-    private var overrideOwners: Set<ObjectIdentifier> = []
+    // MARK: - Recording input
 
     /// Lock-protected snapshot of the device lists for callers that are not on
     /// the main thread. The `@Published` arrays are rewritten on main by the
@@ -403,48 +386,6 @@ public class AudioDeviceManager: ObservableObject {
         return outputDeviceSnapshot
     }
 
-    /// If the user picked a dedicated input device, set it as the system
-    /// default (AVAudioEngine on macOS records from the default input),
-    /// remembering the previous default. Returns the name of the device the
-    /// override applied, or nil when no override was needed.
-    /// - Parameter owner: the recorder taking the override, so the system
-    ///   default is only put back once every holder has released it.
-    @discardableResult
-    public func applyInputDeviceOverrideIfNeeded(owner: AnyObject) -> String? {
-        guard let (deviceID, deviceName) = recordingInputDevice() else { return nil }
-
-        let current = getSystemDefaultInputDeviceID()
-
-        overrideLock.lock()
-        // Register the holder even when the device is already the default:
-        // another recorder may have applied the override, and this one must
-        // still count so its stop doesn't restore out from under the first.
-        overrideOwners.insert(ObjectIdentifier(owner))
-        let alreadyDefault = (current == deviceID)
-        if alreadyDefault {
-            overrideLock.unlock()
-            return nil
-        }
-        overrideLock.unlock()
-
-        guard setSystemDefaultInputDevice(deviceID) else {
-            overrideLock.lock()
-            overrideOwners.remove(ObjectIdentifier(owner))
-            overrideLock.unlock()
-            return nil
-        }
-
-        overrideLock.lock()
-        // Keep the oldest saved default across repeated applies so nested
-        // calls (e.g. config-change restarts) still restore the original.
-        if savedDefaultInputDeviceID == nil {
-            savedDefaultInputDeviceID = current
-        }
-        overrideLock.unlock()
-
-        return deviceName
-    }
-
     /// Record from the Mac's own microphone while Bluetooth headphones are the input, so
     /// they keep playing in full quality: opening their mic switches them to the headset
     /// profile (mono, muffled) and costs 1–2 s at the start of every recording.
@@ -454,16 +395,16 @@ public class AudioDeviceManager: ObservableObject {
         userDefaults.object(forKey: Self.builtInMicWithBluetoothKey) as? Bool ?? true
     }
 
-    /// The device recordings should use instead of the system default, or nil to keep it:
-    /// the one picked in Settings, else the built-in mic when the default is Bluetooth.
-    private func recordingInputDevice() -> (AudioDeviceID, String)? {
-        if !useSystemDefaultInput, let uid = selectedInputDeviceUID, let id = getAudioDeviceID(for: uid) {
-            return (id, inputDevicesSnapshot.first { $0.uid == uid }?.name ?? uid)
+    /// The microphone a recording opens. See `MicrophoneRoute` for the rule.
+    public func recordingInput() -> MicrophoneRoute.Device? {
+        func device(_ id: AudioDeviceID?) -> MicrophoneRoute.Device? {
+            guard let id else { return nil }
+            return MicrophoneRoute.Device(id: id, name: getDeviceName(deviceID: id) ?? "Microphone",
+                                          isBluetooth: isBluetoothTransport(deviceID: id))
         }
-        guard prefersBuiltInMicWithBluetooth,
-              let current = getSystemDefaultInputDeviceID(), isBluetoothTransport(deviceID: current),
-              let builtIn = builtInMicrophoneID() else { return nil }
-        return (builtIn, getDeviceName(deviceID: builtIn) ?? "Built-in Microphone")
+        let selected = useSystemDefaultInput ? nil : selectedInputDeviceUID.flatMap { getAudioDeviceID(for: $0) }
+        return MicrophoneRoute.choose(selected: device(selected), systemDefault: device(getSystemDefaultInputDeviceID()),
+                                      builtIn: device(builtInMicrophoneID()), avoidBluetooth: prefersBuiltInMicWithBluetooth)
     }
 
     /// The Mac's own microphone, if it has one (a Mac mini or Mac Studio doesn't).
@@ -477,43 +418,6 @@ public class AudioDeviceManager: ObservableObject {
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return nil }
         return ids.first { getTransportType(deviceID: $0) == kAudioDeviceTransportTypeBuiltIn && hasInputChannels(deviceID: $0) }
-    }
-
-    /// Restore the system default input device replaced by
-    /// `applyInputDeviceOverrideIfNeeded(owner:)`. Safe to call when no
-    /// override is active, and a no-op while another recorder still holds one.
-    public func restoreDefaultInputDeviceIfOverridden(owner: AnyObject) {
-        overrideLock.lock()
-        overrideOwners.remove(ObjectIdentifier(owner))
-        guard overrideOwners.isEmpty, let saved = savedDefaultInputDeviceID else {
-            overrideLock.unlock()
-            return
-        }
-        savedDefaultInputDeviceID = nil
-        overrideLock.unlock()
-
-        if setSystemDefaultInputDevice(saved) {
-            print("Restored previous system default input device")
-        }
-    }
-
-    private func setSystemDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool {
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var deviceIDValue = deviceID
-        let status = AudioObjectSetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            UInt32(MemoryLayout<AudioDeviceID>.size),
-            &deviceIDValue
-        )
-        return status == noErr
     }
 
     /// Returns true if the given device uses Bluetooth transport.
@@ -536,21 +440,42 @@ public class AudioDeviceManager: ObservableObject {
     /// (e.g. AirPods, Bluetooth headsets). These devices need extra warmup
     /// time before the microphone is ready to capture audio.
     public func isCurrentInputDeviceBluetooth() -> Bool {
-        guard let id = recordingInputDevice()?.0 ?? getSystemDefaultInputDeviceID() else { return false }
-        return isBluetoothTransport(deviceID: id)
+        recordingInput()?.isBluetooth ?? false
     }
 
     /// Returns true if the current output device uses Bluetooth transport.
     public func isCurrentOutputDeviceBluetooth() -> Bool {
-        let deviceID: AudioDeviceID?
-        if !useSystemDefaultOutput,
-           let selectedUID = selectedOutputDeviceUID {
-            deviceID = getAudioDeviceID(for: selectedUID)
-        } else {
-            deviceID = getSystemDefaultOutputDeviceID()
-        }
-        guard let id = deviceID else { return false }
+        guard let id = currentOutputDeviceID() else { return false }
         return isBluetoothTransport(deviceID: id)
+    }
+
+    private func currentOutputDeviceID() -> AudioDeviceID? {
+        if !useSystemDefaultOutput, let uid = selectedOutputDeviceUID { return getAudioDeviceID(for: uid) }
+        return getSystemDefaultOutputDeviceID()
+    }
+
+    /// Something is already playing on the output, so it is awake and a tone plays at once.
+    /// An idle Bluetooth output needs a moment to wake before the first sound reaches the ear.
+    public func isCurrentOutputRunning() -> Bool {
+        guard let id = currentOutputDeviceID() else { return false }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var running: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &running) == noErr && running != 0
+    }
+
+    /// Bluetooth output, or the headphone jack with headphones plugged in: a tone played
+    /// there can't reach a microphone, so recording need not wait for it to finish.
+    public func isCurrentOutputHeadphones() -> Bool {
+        guard let id = currentOutputDeviceID() else { return false }
+        if isBluetoothTransport(deviceID: id) { return true }
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDataSource,
+                                                 mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectHasProperty(id, &address) else { return false }
+        var source: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &source) == noErr && source == 0x6864_706E  // 'hdpn'
     }
 
     public func getAudioDeviceID(for uid: String) -> AudioDeviceID? {

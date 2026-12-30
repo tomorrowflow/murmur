@@ -24,7 +24,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
     // Audio properties
     /// Owns the AVAudioEngine, its input tap, the sample buffer and Bluetooth recovery.
-    private let recorder = AudioEngineRecorder(
+    private let recorder = MicrophoneRecorder(
         configuration: .init(label: "openclaw", targetSampleRate: 16000)
     )
     private let sampleRate: Double = 16000

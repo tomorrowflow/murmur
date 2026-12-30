@@ -21,8 +21,16 @@ private struct ParsedEntry {
 /// Maximum number of preview lines shown before a "show more" ellipsis.
 private let kPreviewLineLimit = 2
 
+/// Return copies the selected entry and closes the window, like double-click.
+private final class HistoryTableView: NSTableView {
+    var onReturn: (() -> Void)?
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 76, selectedRow >= 0 { onReturn?() } else { super.keyDown(with: event) }
+    }
+}
+
 class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate, NSTableViewDataSource, NSSearchFieldDelegate, NSMenuDelegate {
-    private let tableView: NSTableView
+    private let tableView: HistoryTableView
     private let scrollView: NSScrollView
     private let clearButton: NSButton
     private let refreshButton: NSButton
@@ -37,9 +45,11 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
     private var copiedResetTimer: Timer?
     private var activeFilter: HistoryEntryKind? = nil
     private var searchQuery: String = ""
+    /// Closes the window and gives focus back to the app that was in front.
+    var onDismiss: (() -> Void)?
 
     init() {
-        self.tableView = NSTableView()
+        self.tableView = HistoryTableView()
         self.scrollView = NSScrollView()
         self.clearButton = NSButton(title: "Clear History", target: nil, action: #selector(clearHistory))
         self.refreshButton = NSButton(title: "Refresh", target: nil, action: #selector(refreshHistory))
@@ -100,8 +110,13 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.selectionHighlightStyle = .regular
         tableView.allowsMultipleSelection = false
-        tableView.target = nil
+        tableView.target = self
         tableView.action = nil
+        tableView.doubleAction = #selector(tableDoubleClicked)
+        tableView.onReturn = { [weak self] in
+            guard let self else { return }
+            self.copyAndClose(self.tableView.selectedRow)
+        }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("entry"))
         column.title = ""
@@ -184,7 +199,8 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         for (entry, p) in zip(allEntries, allParsed) {
             if let kind = activeFilter, entry.kind != kind { continue }
             if !query.isEmpty {
-                let haystack = [entry.text, entry.title ?? "", entry.spokenText ?? ""]
+                let haystack = [entry.text, entry.title ?? "", entry.spokenText ?? "", entry.rawText ?? "",
+                                entry.sourceAppName ?? "", entry.modeName ?? ""]
                     .joined(separator: " ")
                     .lowercased()
                 if !haystack.contains(query) { continue }
@@ -231,6 +247,18 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         loadEntries()
     }
 
+    /// Selects the newest entry and focuses the list, so Return copies it right away.
+    func focusLatest() {
+        guard !entries.isEmpty else { return }
+        tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        tableView.scrollRowToVisible(0)
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onDismiss?()
+    }
+
     // MARK: - Copy / Save / Delete actions
 
     private func previewText(at row: Int) -> String {
@@ -260,13 +288,28 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         return lines.joined(separator: "\n")
     }
 
-    private func copyTextForRow(_ row: Int) {
-        guard row >= 0, row < entries.count else { return }
+    @discardableResult
+    private func copyToPasteboard(_ row: Int) -> Bool {
+        guard row >= 0, row < entries.count else { return false }
         let entry = entries[row]
         let text = entry.kind == .podcast ? entry.text : parsed[row].answer
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        return true
+    }
+
+    private func copyAndClose(_ row: Int) {
+        guard copyToPasteboard(row) else { return }
+        onDismiss?()
+    }
+
+    @objc private func tableDoubleClicked() {
+        copyAndClose(tableView.clickedRow)
+    }
+
+    private func copyTextForRow(_ row: Int) {
+        guard copyToPasteboard(row) else { return }
 
         copiedResetTimer?.invalidate()
         copiedRow = row
@@ -329,6 +372,10 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         copyTextForRow(sender.tag)
     }
 
+    @objc private func copyAndCloseButtonClicked(_ sender: NSButton) {
+        copyAndClose(sender.tag)
+    }
+
     @objc private func saveAudioButtonClicked(_ sender: NSButton) {
         saveAudioForRow(sender.tag)
     }
@@ -350,6 +397,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.addItem(NSMenuItem(title: "Copy Text", action: #selector(contextCopy), keyEquivalent: "c"))
+        menu.addItem(NSMenuItem(title: "Copy and Close", action: #selector(contextCopyAndClose), keyEquivalent: ""))
         let row = tableView.clickedRow
         if row >= 0, row < entries.count, entries[row].kind == .transcript, entries[row].durationSeconds != nil {
             let entry = entries[row]
@@ -418,6 +466,10 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         copyTextForRow(tableView.clickedRow)
     }
 
+    @objc private func contextCopyAndClose() {
+        copyAndClose(tableView.clickedRow)
+    }
+
     @objc private func contextSaveAudio() {
         saveAudioForRow(tableView.clickedRow)
     }
@@ -438,7 +490,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
     private let kRowTrailingInset: CGFloat = 10
     private let kRowTopInset: CGFloat = 6
     private let kRowBottomInset: CGFloat = 6
-    private let kButtonColumnWidth: CGFloat = 170
+    private let kButtonColumnWidth: CGFloat = 290
     private let kTimeColumnWidth: CGFloat = 108
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -470,68 +522,46 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
             badgeText = "Tool Approval — \(entry.title ?? "?")"
             badgeColor = .systemYellow
         } else {
-            badgeText = "Transcript"
+            badgeText = (["Transcript"] + dictationDetails(entry)).joined(separator: " · ")
             badgeColor = .systemTeal
         }
         let badge = NSTextField(labelWithString: badgeText)
         badge.font = .systemFont(ofSize: 10, weight: .semibold)
         badge.textColor = badgeColor
+        badge.lineBreakMode = .byTruncatingTail
+        badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.translatesAutoresizingMaskIntoConstraints = false
         cellView.addSubview(badge)
 
         // --- Action buttons (right side) ---
-        let copyButton = NSButton(title: isCopied ? "Copied!" : "Copy Text", target: self, action: #selector(copyButtonClicked(_:)))
-        copyButton.bezelStyle = .rounded
-        copyButton.controlSize = .small
-        copyButton.tag = row
-        copyButton.translatesAutoresizingMaskIntoConstraints = false
-        cellView.addSubview(copyButton)
-
-        var trailingAnchorForPreview: NSLayoutXAxisAnchor = copyButton.leadingAnchor
-
-        if isPodcast {
-            let audioButton = NSButton(title: "Save Audio", target: self, action: #selector(saveAudioButtonClicked(_:)))
-            audioButton.bezelStyle = .rounded
-            audioButton.controlSize = .small
-            audioButton.tag = row
-            audioButton.isEnabled = TranscriptionHistory.shared.audioURL(for: entry) != nil
-            audioButton.translatesAutoresizingMaskIntoConstraints = false
-            cellView.addSubview(audioButton)
-
-            NSLayoutConstraint.activate([
-                audioButton.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
-                audioButton.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -kRowTrailingInset),
-                audioButton.widthAnchor.constraint(equalToConstant: 90),
-                copyButton.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
-                copyButton.trailingAnchor.constraint(equalTo: audioButton.leadingAnchor, constant: -6),
-                copyButton.widthAnchor.constraint(equalToConstant: 80),
-            ])
-            trailingAnchorForPreview = copyButton.leadingAnchor
-        } else if isRecap, entry.spokenText != nil {
-            let spokenButton = NSButton(title: "Copy Spoken", target: self, action: #selector(copySpokenButtonClicked(_:)))
-            spokenButton.bezelStyle = .rounded
-            spokenButton.controlSize = .small
-            spokenButton.tag = row
-            spokenButton.translatesAutoresizingMaskIntoConstraints = false
-            cellView.addSubview(spokenButton)
-
-            NSLayoutConstraint.activate([
-                spokenButton.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
-                spokenButton.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -kRowTrailingInset),
-                spokenButton.widthAnchor.constraint(equalToConstant: 100),
-                copyButton.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
-                copyButton.trailingAnchor.constraint(equalTo: spokenButton.leadingAnchor, constant: -6),
-                copyButton.widthAnchor.constraint(equalToConstant: 80),
-            ])
-            trailingAnchorForPreview = copyButton.leadingAnchor
-        } else {
-            NSLayoutConstraint.activate([
-                copyButton.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
-                copyButton.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -kRowTrailingInset),
-                copyButton.widthAnchor.constraint(equalToConstant: 80),
-            ])
-            trailingAnchorForPreview = copyButton.leadingAnchor
+        func button(_ title: String, _ action: Selector) -> NSButton {
+            let b = NSButton(title: title, target: self, action: action)
+            b.bezelStyle = .rounded
+            b.controlSize = .small
+            b.tag = row
+            return b
         }
+        var buttons = [button(isCopied ? "Copied!" : "Copy", #selector(copyButtonClicked(_:))),
+                       button("Copy & Close", #selector(copyAndCloseButtonClicked(_:)))]
+        buttons[0].widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        if isPodcast {
+            let audio = button("Save Audio", #selector(saveAudioButtonClicked(_:)))
+            audio.isEnabled = TranscriptionHistory.shared.audioURL(for: entry) != nil
+            buttons.append(audio)
+        } else if isRecap, entry.spokenText != nil {
+            buttons.append(button("Copy Spoken", #selector(copySpokenButtonClicked(_:))))
+        }
+        let buttonStack = NSStackView(views: buttons)
+        buttonStack.orientation = .horizontal
+        buttonStack.spacing = 6
+        buttonStack.translatesAutoresizingMaskIntoConstraints = false
+        cellView.addSubview(buttonStack)
+        NSLayoutConstraint.activate([
+            buttonStack.topAnchor.constraint(equalTo: cellView.topAnchor, constant: kRowTopInset),
+            buttonStack.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -kRowTrailingInset),
+            badge.trailingAnchor.constraint(lessThanOrEqualTo: buttonStack.leadingAnchor, constant: -8),
+        ])
+        let trailingAnchorForPreview = buttonStack.leadingAnchor
 
         NSLayoutConstraint.activate([
             timeLabel.leadingAnchor.constraint(equalTo: cellView.leadingAnchor, constant: kRowLeadingInset),
@@ -642,19 +672,29 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         return total
     }
 
-    private func formatDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        let calendar = Calendar.current
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "h:mm a"; return f
+    }()
+    private static let dayTimeFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "MMM d, h:mm a"; return f
+    }()
 
-        if calendar.isDateInToday(date) {
-            formatter.dateFormat = "h:mm a"
-            return formatter.string(from: date)
-        } else if calendar.isDateInYesterday(date) {
-            formatter.dateFormat = "h:mm a"
-            return "Yesterday " + formatter.string(from: date)
-        } else {
-            formatter.dateFormat = "MMM d, h:mm a"
-            return formatter.string(from: date)
+    private func formatDate(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return Self.timeFormatter.string(from: date) }
+        if calendar.isDateInYesterday(date) { return "Yesterday " + Self.timeFormatter.string(from: date) }
+        return Self.dayTimeFormatter.string(from: date)
+    }
+
+    /// Where a dictation went, which mode shaped it, and how long it was.
+    private func dictationDetails(_ entry: TranscriptionEntry) -> [String] {
+        var parts: [String] = []
+        if let app = entry.sourceAppName { parts.append(app) }
+        if let mode = entry.modeName { parts.append(mode) }
+        if let seconds = entry.durationSeconds {
+            let s = Int(seconds.rounded())
+            parts.append(s < 60 ? "\(s)s" : "\(s / 60):\(String(format: "%02d", s % 60))")
         }
+        return parts
     }
 }

@@ -416,8 +416,6 @@ class ModelStateManager: ObservableObject {
                     self.refreshParakeetDownloadState()
                 }
 
-                print("Parakeet model loaded successfully: \(parakeetVersion.displayName)")
-
             } catch {
                 if Task.isCancelled {
                     print("Parakeet model loading cancelled: \(error)")

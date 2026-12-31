@@ -104,6 +104,7 @@ final class NeuTTSSettingsModel: ObservableObject {
 struct ReadAloudVoiceSection: View {
     @StateObject private var model = NeuTTSSettingsModel()
     @State private var showingClone = false
+    @AppStorage(NeuTTSEngine.speedKey) private var speed = NeuTTSEngine.defaultSpeed
 
     var body: some View {
         Section {
@@ -118,6 +119,12 @@ struct ReadAloudVoiceSection: View {
             } else {
                 if model.isDownloaded {
                     voicePicker
+                    LabeledContent("Speed") {
+                        HStack {
+                            Slider(value: $speed, in: 0.8...1.6, step: 0.05)
+                            Text(String(format: "%.2f×", speed)).monospacedDigit().frame(width: 48, alignment: .trailing)
+                        }
+                    }
                     clonedList
                     Button("Clone a Voice…") { showingClone = true }
                 } else {
@@ -148,7 +155,7 @@ struct ReadAloudVoiceSection: View {
             return "Kokoro is downloaded under Models. It reads English best."
         case .neutts:
             let fallback = model.isDownloaded ? "" : "Until it's downloaded, Read Aloud keeps using Kokoro. "
-            return "NeuTTS runs on this Mac, about 3× faster than Kokoro in our test. \(fallback)NeuTTS Mini 1 is under the NeuTTS Open License 1.1; built-in voices come from FLEURS (CC BY 4.0) and Common Voice (CC0)."
+            return "NeuTTS runs on this Mac, about 3× faster than Kokoro in our test. NeuTTS speaks at the pace of each voice's recording; Speed plays it faster or slower without changing the pitch (1.15× matches Kokoro). Try it with the play button. \(fallback)NeuTTS Mini 1 is under the NeuTTS Open License 1.1; built-in voices come from FLEURS (CC BY 4.0) and Common Voice (CC0)."
         }
     }
 

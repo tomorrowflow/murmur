@@ -32,6 +32,15 @@ public actor NeuTTSEngine {
 
     public static let tokenKey = "neutts.hfToken"
     public static let voiceKey = "neutts.voice"
+    public static let speedKey = "neutts.speed"
+    public static let defaultSpeed: Double = 1.15
+
+    /// How much faster than its natural pace NeuTTS speaks, applied after synthesis.
+    /// The default matches the 1.15× Kokoro reads at.
+    public static var speed: Double {
+        let stored = UserDefaults.standard.object(forKey: speedKey) as? Double ?? defaultSpeed
+        return min(max(stored, 0.8), 1.6)
+    }
 
     public static func models(token: String? = nil) -> NeuTTSModels {
         NeuTTSModels(source: NeuTTSModels.huggingFace(), token: token, folder: modelsFolder)
@@ -136,7 +145,8 @@ public actor NeuTTSEngine {
     }
 
     public func synthesizeWAV(_ text: String, voice: NeuTTSVoice) throws -> Data {
-        WAVEncoder.pcm16(try synthesize(text, voice: voice), sampleRate: Self.sampleRate)
+        let samples = SpeechTempo.stretch(try synthesize(text, voice: voice), sampleRate: Self.sampleRate, rate: Float(Self.speed))
+        return WAVEncoder.pcm16(samples, sampleRate: Self.sampleRate)
     }
 
     /// One NeuTTS call speaks at most 30 s, so split at sentences and keep pieces well under that.

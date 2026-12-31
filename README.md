@@ -108,7 +108,7 @@ git clone --recurse-submodules https://github.com/tomorrowflow/murmur.git
 cd murmur
 ./build.sh                 # builds, signs, installs to /Applications and starts Murmur
 swift test                 # unit tests
-./scripts/make-dmg.sh      # DMG; notarized when a Developer ID and notary profile are set up
+./scripts/make-dmg.sh      # fresh build into a DMG; notarized when a Developer ID and notary profile are set up
 ```
 
 `build.sh` signs with the best identity it finds (Developer ID, Apple Development, a local certificate, or ad hoc). With a stable identity, macOS keeps the Microphone, Accessibility and Keychain permissions across rebuilds.

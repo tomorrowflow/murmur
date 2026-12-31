@@ -1,6 +1,7 @@
 #!/bin/bash
-# Packages build/Murmur.app (run ./build.sh first) into build/Murmur-<version>.dmg
-# with an Applications shortcut for drag-to-install.
+# Builds a fresh release bundle and packages it into build/Murmur-<version>.dmg
+# with an Applications shortcut for drag-to-install. The build leaves the copy in
+# /Applications alone; the version comes from Info.plist, so the DMG always matches it.
 #
 # When the app is signed with a Developer ID certificate, the DMG is signed too,
 # sent to Apple for notarization and stapled, so it opens on any Mac without
@@ -13,7 +14,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="build/Murmur.app"
 PROFILE="${MURMUR_NOTARY_PROFILE:-murmur-notary}"
-[ -d "$APP" ] || { echo "❌ $APP not found. Run ./build.sh first."; exit 1; }
+./build.sh release --no-install
+[ -d "$APP" ] || { echo "❌ $APP not found after the build."; exit 1; }
 codesign --verify --strict "$APP" || { echo "❌ $APP is not validly signed. Run ./build.sh again."; exit 1; }
 
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")

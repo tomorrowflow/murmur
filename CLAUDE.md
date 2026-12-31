@@ -55,7 +55,7 @@ Unit tests live in `tests/SharedModelsTests/` (XCTest, target `SharedModelsTests
 - **Prompt refinement**: Optional LLM-based cleanup of transcribed text (removes filler words, fixes punctuation) before pasting. Only runs for recordings longer than 5 seconds. Uses the LLM configured in Read Aloud settings. Toggle in Shortcuts settings.
 - **Engine routing**: `AudioTranscriptionManager` routes between Parakeet (FluidAudio) and WhisperKit based on user settings and transcription results. All speech-to-text is local; there is no cloud fallback.
 - **Local HTTP server**: `MurmurHTTPServer` runs on `127.0.0.1:7878` using `Network.framework` (`NWListener`). Provides editor-agnostic REST API for draft editing session control. Started in `applicationDidFinishLaunching`.
-- **Environment**: `.env` parsed at startup for `GEMINI_API_KEY` and other env secrets; looked up in cwd (dev), then `Bundle.main.resourceURL`, then `~/Library/Application Support/Murmur/.env` (bundled app).
+- **Environment**: `.env` parsed at startup for optional overrides (`LLM_SERVER_API_KEY`, `OLLAMA_API_KEY`, `OPENCLAW_AUTO_TTS`); looked up in cwd (dev), then `Bundle.main.resourceURL`, then `~/Library/Application Support/Murmur/.env` (bundled app).
 - **Secrets**: User-entered secrets (OpenClaw token/password, Ollama API key) go through `SecretsStore` — Keychain in bundled builds, UserDefaults in `swift run` dev builds (Keychain ACLs would prompt on every rebuild of an ad-hoc-signed binary). Never write them to UserDefaults directly.
 - **User-facing notifications**: Use `AppNotifier.notify(title:body:)` — never `NSUserNotification` (deprecated, silently drops) or `UNUserNotificationCenter` directly (crashes in unbundled dev builds).
 

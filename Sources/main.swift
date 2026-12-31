@@ -31,7 +31,7 @@ func loadEnvironmentVariables() {
 
     // cwd works for `swift run` from the repo; a Murmur.app launched from
     // Finder has cwd "/" — fall back to the bundle resources and a stable
-    // per-user location so GEMINI_API_KEY doesn't silently vanish in the
+    // per-user location so keys in .env don't silently vanish in the
     // bundled build.
     var candidates = ["\(fileManager.currentDirectoryPath)/.env"]
     if let resourceURL = Bundle.main.resourceURL {

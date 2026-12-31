@@ -49,9 +49,6 @@ let package = Package(
             name: "RecordScreen",
             targets: ["RecordScreen"]),
         .executable(
-            name: "TranscribeVideo",
-            targets: ["TranscribeVideo"]),
-        .executable(
             name: "TestProcessTap",
             targets: ["TestProcessTap"]),
         .executable(
@@ -150,10 +147,6 @@ let package = Package(
             name: "RecordScreen",
             dependencies: [],
             path: "tools/record-screen"),
-        .executableTarget(
-            name: "TranscribeVideo",
-            dependencies: [],
-            path: "tools/transcribe-video"),
         .executableTarget(
             name: "TestProcessTap",
             dependencies: [],

@@ -39,7 +39,7 @@ Dictation apps such as Wispr Flow, Superwhisper, Monologue and VoiceInk made tal
 ### Dictation
 
 - **Push-to-talk anywhere.** Double-tap Right Option and hold, or tap twice to toggle. Space switches to hands-free while you hold. Every shortcut can be changed.
-- **On-device recognition.** Parakeet v2 (English) and v3 (25 languages), or WhisperKit. Gemini can step in as a cloud fallback if you add a key.
+- **On-device recognition.** Parakeet v2 (English) and v3 (25 languages), or WhisperKit. Audio never leaves your Mac.
 - **Live text** while you speak, from Nemotron streaming. It is English-only, so when you speak another language Murmur says so and shows your text when you stop.
 - **Cleanup by an LLM** for dictations longer than five seconds: punctuation, filler words, false starts. Say "scratch that" to drop the sentence before it. Optional translation into another language.
 - **The right target, every time.** The window you started in receives the text. In Safari and other apps the indicator follows the actual input field. Optionally, Murmur presses Return after pasting (Option+Return toggles it while you record).
@@ -69,7 +69,7 @@ Dictation apps such as Wispr Flow, Superwhisper, Monologue and VoiceInk made tal
 
 ### Read aloud and edit by voice
 
-- **Read selected text aloud** (⌘⌥S) with Kokoro or NeuTTS, both on-device, or Gemini Live. NeuTTS has 22 voices in 9 languages and can clone a voice from 5–8 seconds of recording.
+- **Read selected text aloud** (⌘⌥S) with Kokoro or NeuTTS, both on-device. NeuTTS has 22 voices in 9 languages and can clone a voice from 5–8 seconds of recording.
 - Sentence highlighting, pause, mute, and questions in the middle of reading: ask by voice, hear the answer, and the reading continues.
 - **Command mode** (⌘⌥E): select text, say what to change ("make this friendlier", "turn it into a list"), and the result replaces the selection.
 - **Podcast mode** (⌘⌥P): turn a URL, PDF or text into a two-host podcast. Interrupt with a question and the hosts answer it. Needs the `podcastd` backend.
@@ -98,7 +98,6 @@ Dictation apps such as Wispr Flow, Superwhisper, Monologue and VoiceInk made tal
 - macOS 14.4 or later, Apple silicon recommended
 - Optional: an OpenAI-compatible LLM server (Ollama, LM Studio, oMLX, llama.cpp, …)
 - Optional: a Hugging Face account that has accepted the [NeuTTS Mini 1](https://huggingface.co/neuphonic/neutts-mini-1) terms, for NeuTTS voices
-- Optional: a Gemini API key, for cloud TTS and a transcription fallback
 
 ### Build from source
 
@@ -113,8 +112,6 @@ swift test                 # unit tests
 ```
 
 `build.sh` signs with the best identity it finds (Developer ID, Apple Development, a local certificate, or ad hoc). With a stable identity, macOS keeps the Microphone, Accessibility and Keychain permissions across rebuilds.
-
-To use Gemini, copy `.env.example` to `.env` and set `GEMINI_API_KEY`.
 
 ## Keyboard shortcuts
 

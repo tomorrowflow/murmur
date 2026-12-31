@@ -43,7 +43,7 @@ struct FeatureVoicePicker: View {
                 Task {
                     defer { testing = false }
                     if let wav = try? await ReadAloudSpeech.synthesize(
-                        "Hello! This is how I sound in \(feature.title).", for: feature, kokoroSpeed: 1.0) {
+                        "Hello! This is how I sound in \(feature.title).", for: feature) {
                         sound?.stop()
                         sound = NSSound(data: wav)
                         sound?.play()

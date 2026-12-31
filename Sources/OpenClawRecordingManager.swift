@@ -606,7 +606,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     private func synthesizeSentence(_ text: String) async -> Data? {
         do {
             print("OpenClaw: synthesizing: \"\(text.prefix(50))...\"")
-            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .openClaw, kokoroSpeed: 1.15) else {
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .openClaw) else {
                 print("OpenClaw: no speech engine ready for: \"\(text.prefix(40))...\"")
                 return nil
             }

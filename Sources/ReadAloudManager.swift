@@ -728,7 +728,7 @@ class ReadAloudManager {
 
     private func synthesizeSentence(_ text: String) async -> Data? {
         do {
-            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: feature, kokoroSpeed: 1.15) else {
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: feature) else {
                 NSLog("ReadAloud: no TTS engine available (Kokoro not loaded, NeuTTS not downloaded)")
                 return nil
             }

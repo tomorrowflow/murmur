@@ -119,12 +119,7 @@ struct ReadAloudVoiceSection: View {
             } else {
                 if model.isDownloaded {
                     voicePicker
-                    LabeledContent("Speed") {
-                        HStack {
-                            Slider(value: $speed, in: 0.8...1.6, step: 0.05)
-                            Text(String(format: "%.2f×", speed)).monospacedDigit().frame(width: 48, alignment: .trailing)
-                        }
-                    }
+                    SpeedSlider(value: $speed)
                     clonedList
                     Button("Clone a Voice…") { showingClone = true }
                 } else {
@@ -152,7 +147,7 @@ struct ReadAloudVoiceSection: View {
     private var engineFooter: String {
         switch model.engine {
         case .kokoro:
-            return "Kokoro is downloaded under Models. It reads English best."
+            return "Kokoro is downloaded under Models. It reads English best. Speed sets how fast it reads (1.15× is the default); try it with the play button."
         case .neutts:
             let fallback = model.isDownloaded ? "" : "Until it's downloaded, Read Aloud keeps using Kokoro. "
             return "NeuTTS runs on this Mac, about 3× faster than Kokoro in our test. NeuTTS speaks at the pace of each voice's recording; Speed plays it faster or slower without changing the pitch (1.15× matches Kokoro). Try it with the play button. \(fallback)NeuTTS Mini 1 is under the NeuTTS Open License 1.1; built-in voices come from FLEURS (CC BY 4.0) and Common Voice (CC0)."
@@ -257,11 +252,20 @@ struct NeuTTSDownloadRow: View {
 struct KokoroVoiceRow: View {
     @ObservedObject private var models = ModelStateManager.shared
     @AppStorage("kokoroVoice") private var voice = TtsConstants.recommendedVoice
+    @AppStorage(KokoroSpeed.key) private var speed = KokoroSpeed.defaultValue
     @State private var testing = false
     @State private var sound: NSSound?
 
     var body: some View {
         if let tts = models.loadedTtsManager {
+            voiceRow(tts)
+            SpeedSlider(value: $speed)
+        } else {
+            missing
+        }
+    }
+
+    @ViewBuilder private func voiceRow(_ tts: KokoroTtsManager) -> some View {
             HStack {
                 Picker("Voice", selection: $voice) {
                     ForEach(TtsConstants.availableVoices, id: \.self) { v in
@@ -273,7 +277,7 @@ struct KokoroVoiceRow: View {
                     testing = true
                     Task {
                         defer { testing = false }
-                        if let wav = try? await tts.synthesize(text: "Hello! This is how I sound when Murmur reads to you.", voice: voice) {
+                        if let wav = try? await tts.synthesize(text: "Hello! This is how I sound when Murmur reads to you.", voice: voice, voiceSpeed: Float(KokoroSpeed.current)) {
                             sound?.stop()
                             sound = NSSound(data: wav)
                             sound?.play()
@@ -284,11 +288,26 @@ struct KokoroVoiceRow: View {
                     .help("Play a sample")
                     .disabled(testing)
             }
-        } else {
+    }
+
+    private var missing: some View {
+        HStack {
+            Text("Load Kokoro under Models to choose its voice.").foregroundColor(.secondary)
+            Spacer()
+            Button("Open Models") { SettingsNavigator.shared.page = .models }
+        }
+    }
+}
+
+/// Speaking speed, 0.8× to 1.6×, for one engine.
+struct SpeedSlider: View {
+    @Binding var value: Double
+
+    var body: some View {
+        LabeledContent("Speed") {
             HStack {
-                Text("Load Kokoro under Models to choose its voice.").foregroundColor(.secondary)
-                Spacer()
-                Button("Open Models") { SettingsNavigator.shared.page = .models }
+                Slider(value: $value, in: 0.8...1.6, step: 0.05)
+                Text(String(format: "%.2f×", value)).monospacedDigit().frame(width: 48, alignment: .trailing)
             }
         }
     }

@@ -11,6 +11,16 @@ enum ReadAloudEngine: String, CaseIterable {
     }
 }
 
+/// Kokoro's speaking speed. Kokoro takes a speed natively; 1.15× is the pace Murmur has
+/// always read at.
+enum KokoroSpeed {
+    static let key = "kokoro.speed"
+    static let defaultValue: Double = 1.15
+    static var current: Double {
+        min(max(UserDefaults.standard.object(forKey: key) as? Double ?? defaultValue, 0.8), 1.6)
+    }
+}
+
 /// The features that speak, each of which can have its own voice.
 enum SpeakingFeature: String, CaseIterable, Identifiable {
     case readAloud, recaps, openClaw, draftEditing
@@ -68,19 +78,20 @@ struct SpeechVoice: Equatable, Hashable {
 enum ReadAloudSpeech {
     /// WAV data for `text` in `feature`'s voice, or nil when no engine is available.
     /// NeuTTS falls back to Kokoro if its model isn't downloaded, so speaking keeps working.
-    static func synthesize(_ text: String, for feature: SpeakingFeature = .readAloud, kokoroSpeed: Float = 1.0) async throws -> Data? {
-        try await synthesize(text, voice: .current(for: feature), kokoroSpeed: kokoroSpeed)
+    /// - Parameter pace: relative to the engine's Speed setting; 1 speaks at that speed.
+    static func synthesize(_ text: String, for feature: SpeakingFeature = .readAloud, pace: Float = 1.0) async throws -> Data? {
+        try await synthesize(text, voice: .current(for: feature), pace: pace)
     }
 
-    static func synthesize(_ text: String, voice: SpeechVoice, kokoroSpeed: Float = 1.0) async throws -> Data? {
+    static func synthesize(_ text: String, voice: SpeechVoice, pace: Float = 1.0) async throws -> Data? {
         if voice.engine == .neutts, NeuTTSEngine.isDownloaded,
            let neuVoice = NeuTTSEngine.allVoices().first(where: { $0.id == voice.id }) ?? NeuTTSEngine.selectedVoice {
-            return try await NeuTTSEngine.shared.synthesizeWAV(text, voice: neuVoice)
+            return try await NeuTTSEngine.shared.synthesizeWAV(text, voice: neuVoice, pace: Double(pace))
         }
         if voice.engine == .neutts { NSLog("Speech: NeuTTS voice \(voice.id) not ready, using Kokoro") }
         let kokoro = await MainActor.run { ModelStateManager.shared.loadedTtsManager }
         let kokoroVoice = voice.engine == .kokoro ? voice.id : nil
-        return try await kokoro?.synthesize(text: text, voice: kokoroVoice, voiceSpeed: kokoroSpeed)
+        return try await kokoro?.synthesize(text: text, voice: kokoroVoice, voiceSpeed: Float(KokoroSpeed.current) * pace)
     }
 
     static var isAvailable: Bool {

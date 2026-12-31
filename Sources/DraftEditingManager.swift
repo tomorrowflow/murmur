@@ -437,14 +437,14 @@ class DraftEditingManager {
                             currentAudio = presynth
                             pendingAudio = nil
                         } else {
-                            currentAudio = await synthesizeSentence(sentence, speed: speed)
+                            currentAudio = await synthesizeSentence(sentence, pace: speed)
                         }
 
                         guard let audioData = currentAudio else { continue }
 
                         // Pre-synthesize next sentence
                         if j + 1 < sentences.count {
-                            async let nextAudio = synthesizeSentence(sentences[j + 1], speed: speed)
+                            async let nextAudio = synthesizeSentence(sentences[j + 1], pace: speed)
                             do { try await playWavData(audioData) } catch { return }
                             pendingAudio = try? await nextAudio
                         } else {
@@ -636,9 +636,9 @@ class DraftEditingManager {
 
     // MARK: - Audio Synthesis & Playback
 
-    private func synthesizeSentence(_ text: String, speed: Float) async -> Data? {
+    private func synthesizeSentence(_ text: String, pace: Float) async -> Data? {
         do {
-            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .draftEditing, kokoroSpeed: speed) else {
+            guard let audioData = try await ReadAloudSpeech.synthesize(text, for: .draftEditing, pace: pace) else {
                 NSLog("[DraftEdit] No speech engine ready")
                 return nil
             }
@@ -661,7 +661,7 @@ class DraftEditingManager {
         }
         let speed = MarkdownTTSRenderer.cueSpeed
         NSLog("[DraftEdit] Synthesizing cue: \"\(text)\" at speed \(speed)")
-        guard let audio = await synthesizeSentence(text, speed: speed) else {
+        guard let audio = await synthesizeSentence(text, pace: speed) else {
             return nil
         }
         await MainActor.run { cueAudioCache[text] = audio }

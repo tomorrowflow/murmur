@@ -144,8 +144,9 @@ public actor NeuTTSEngine {
         return samples
     }
 
-    public func synthesizeWAV(_ text: String, voice: NeuTTSVoice) throws -> Data {
-        let samples = SpeechTempo.stretch(try synthesize(text, voice: voice), sampleRate: Self.sampleRate, rate: Float(Self.speed))
+    /// - Parameter pace: relative to the Speed setting; 1 speaks at that speed.
+    public func synthesizeWAV(_ text: String, voice: NeuTTSVoice, pace: Double = 1) throws -> Data {
+        let samples = SpeechTempo.stretch(try synthesize(text, voice: voice), sampleRate: Self.sampleRate, rate: Float(Self.speed * pace))
         return WAVEncoder.pcm16(samples, sampleRate: Self.sampleRate)
     }
 

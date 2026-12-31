@@ -30,12 +30,15 @@ struct MarkdownTTSRenderer {
 
     // MARK: - Speed Constants
 
-    static let headingSpeed: Float = 1.0
-    static let bodySpeed: Float = 1.15
-    static let listSpeed: Float = 1.1
-    static let blockquoteSpeed: Float = 1.1
-    static let codeBlockSpeed: Float = 1.0
-    static let cueSpeed: Float = 0.9
+    // Relative to the voice's Speed setting: body text speaks at that speed, the rest a
+    // little slower. At the default 1.15× these are the absolute speeds Draft Editing had
+    // before (1.0, 1.15, 1.1, 1.1, 1.0, 0.9).
+    static let headingSpeed: Float = 0.87
+    static let bodySpeed: Float = 1.0
+    static let listSpeed: Float = 0.96
+    static let blockquoteSpeed: Float = 0.96
+    static let codeBlockSpeed: Float = 0.87
+    static let cueSpeed: Float = 0.78
 
     // MARK: - Render
 

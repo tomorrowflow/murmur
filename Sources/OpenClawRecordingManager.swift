@@ -11,7 +11,8 @@ protocol OpenClawRecordingManagerDelegate: AnyObject {
     func openClawDidStartProcessing()
     /// What is happening between the end of the question and the first words of the answer.
     func openClawStageDidChange(_ stage: String)
-    func openClawDidReceiveResponse(text: String)
+    /// `sentences` is the answer as the overlay shows it: the spoken sentences, in order.
+    func openClawDidReceiveResponse(text: String, sentences: [String])
     func openClawDidFinish(question: String, answer: String)
     func openClawDidFail(error: String)
     func openClawRecordingWasCancelled()
@@ -62,6 +63,32 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
     // Streaming TTS (all accessed on main thread only)
     private var ttsQueuedCount = 0  // number of complete sentences already queued
     private var ttsSentenceQueue: [(index: Int, text: String)] = []
+    /// Every sentence handed to speech this run, by index. These rows are fixed: the overlay
+    /// shows them as queued, whatever the rest of the stream (or the final text) does.
+    private var queuedSentences: [String] = []
+
+    /// Holds speech at the current sentence; the stream and the queue keep going (main thread).
+    private(set) var isPaused = false
+
+    /// Silences the voice; sentences still advance at their natural pace.
+    var isMuted: Bool {
+        get { UserDefaults.standard.bool(forKey: "openClaw.muted") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "openClaw.muted")
+            activeWavPlayer?.volume = newValue ? 0 : 1
+        }
+    }
+
+    func togglePause() {
+        isPaused.toggle()
+        print("OpenClaw: speech \(isPaused ? "paused" : "resumed")")
+    }
+
+    /// The overlay rows for `filtered`: the queued sentences, then whatever follows them.
+    private func displaySentences(for filtered: String) -> [String] {
+        let all = OpenClawResponseFilter.spokenSentences(filtered)
+        return queuedSentences + all.dropFirst(queuedSentences.count)
+    }
     private var ttsQueueTask: Task<Void, Never>?
     /// Incremented on every consumer start so a cancelled task's epilogue
     /// can't nil out the handle of a newer consumer that replaced it.
@@ -285,6 +312,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
         // Send to OpenClaw
         await MainActor.run {
+            queuedSentences = []
             setStage("Sending to OpenClaw")
             currentRunId = openClawManager.sendChat(text: text)
             armResponseWatchdog()
@@ -577,6 +605,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             if completeSentences.count > self.ttsQueuedCount {
                 let range = self.ttsQueuedCount..<completeSentences.count
                 self.ttsSentenceQueue.append(contentsOf: range.map { ($0, completeSentences[$0]) })
+                self.queuedSentences.append(contentsOf: completeSentences[range])
                 self.ttsQueuedCount = completeSentences.count
                 print("OpenClaw: queued sentence(s) \(range) for TTS")
             }
@@ -594,6 +623,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             if sentences.count > self.ttsQueuedCount {
                 let range = self.ttsQueuedCount..<sentences.count
                 self.ttsSentenceQueue.append(contentsOf: range.map { ($0, sentences[$0]) })
+                self.queuedSentences.append(contentsOf: sentences[range])
                 print("OpenClaw: queued final sentence(s) \(range) for TTS")
             }
 
@@ -615,6 +645,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         ttsQueuedCount = 0
         ttsFinishSignaled = false
         ttsSpeaking = false
+        isPaused = false
 
         if let player = activeWavPlayer {
             player.stop()
@@ -650,9 +681,9 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
         let player = try AVAudioPlayer(contentsOf: tempURL)
         player.prepareToPlay()
+        player.volume = isMuted ? 0 : 1
         // Register so an external cancel (interrupt) can stop us mid-buffer.
         await MainActor.run { self.activeWavPlayer = player }
-        player.play()
 
         defer {
             Task { @MainActor in
@@ -660,10 +691,21 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             }
         }
 
-        while player.isPlaying {
+        // Polls pause and cancel; the player is paused and resumed from here only.
+        var playing = false
+        while true {
             if Task.isCancelled {
                 player.stop()
                 throw CancellationError()
+            }
+            let paused = await MainActor.run { self.isPaused }
+            if paused {
+                if playing { player.pause(); playing = false }
+            } else if !playing {
+                player.play()
+                playing = true
+            } else if !player.isPlaying {
+                break
             }
             try await Task.sleep(nanoseconds: 50_000_000) // 50ms — tighter loop so cancel feels snappier
         }
@@ -696,7 +738,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         armResponseWatchdog()
         accumulatedResponse = text
         let filtered = OpenClawResponseFilter.filter(text)
-        delegate?.openClawDidReceiveResponse(text: filtered)
+        delegate?.openClawDidReceiveResponse(text: filtered, sentences: displaySentences(for: filtered))
 
         // Start TTS queue on first delta
         if ttsQueueTask == nil {
@@ -718,6 +760,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         let historyEntry = "Q: \(lastTranscription)\nA: \(filtered)"
         TranscriptionHistory.shared.addEntry(historyEntry)
 
+        delegate?.openClawDidReceiveResponse(text: filtered, sentences: displaySentences(for: filtered))
         delegate?.openClawDidFinish(question: lastTranscription, answer: filtered)
 
         // Queue any remaining text for TTS

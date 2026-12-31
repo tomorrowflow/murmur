@@ -3,13 +3,21 @@ import XCTest
 
 final class OpenClawProgressTests: XCTestCase {
     func testStepTitlesAreShownAndEndReturnsToThinking() {
-        XCTAssertEqual(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "kind": "tool", "title": "Searching the web"]), "Searching the web")
-        XCTAssertEqual(OpenClawProgress.stage(stream: "item", data: ["phase": "end", "title": "Searching the web"]), "Thinking")
+        XCTAssertEqual(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "kind": "tool", "title": "Web Search"]), "Searching the web")
+        XCTAssertEqual(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "kind": "tool", "title": "Calendar Lookup"]), "Calendar Lookup")
+        XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "end", "title": "Web Search"]))
     }
 
     func testHiddenAndUntitledStepsChangeNothing() {
         XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "title": "x", "hideFromChannelProgress": true]))
         XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "update", "title": "  "]))
+    }
+
+    func testPlaceholderStepsAreSkipped() {
+        // Seen from a 2026.12.24 gateway: "Preamble" and a bare "Tool" flashed between real steps.
+        XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "title": "Preamble"]))
+        XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "kind": "preamble", "title": "Writing"]))
+        XCTAssertNil(OpenClawProgress.stage(stream: "item", data: ["phase": "start", "kind": "tool", "title": "Tool"]))
     }
 
     func testLifecycle() {

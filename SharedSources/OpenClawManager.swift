@@ -519,6 +519,10 @@ public class OpenClawManager: NSObject {
             }
 
         case "final":
+            if let streamed = runText[runId], streamed != text {
+                let same = zip(streamed, text).prefix { $0 == $1 }.count
+                NSLog("OpenClaw: final text differs from the streamed text (streamed \(streamed.count), final \(text.count) chars, first difference at \(same))")
+            }
             runText[runId] = nil
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.openClawDidReceiveFinal(runId: runId, text: text, seq: seq)

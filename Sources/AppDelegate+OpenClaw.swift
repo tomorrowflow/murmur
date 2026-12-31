@@ -35,6 +35,14 @@ extension AppDelegate {
                 self?.cancelOpenClawAutoMicPending()
                 self?.stopWaveformAnimation()
             }
+            openClawOverlay?.viewModel.onPlayPause = { [weak self] in
+                guard let recording = self?.openClawRecordingManager else { return }
+                recording.togglePause()
+                self?.openClawOverlay?.viewModel.isPaused = recording.isPaused
+            }
+            openClawOverlay?.viewModel.onMuteToggled = { [weak self] muted in
+                self?.openClawRecordingManager?.isMuted = muted
+            }
         }
         manager.connect()
         print("OpenClaw: initialized (url=\(url))")
@@ -83,15 +91,15 @@ extension AppDelegate {
         openClawOverlay?.setStage(stage)
     }
 
-    func openClawDidReceiveResponse(text: String) {
+    func openClawDidReceiveResponse(text: String, sentences: [String]) {
         startWaveformAnimation()
-        openClawOverlay?.updateResponse(text)
+        openClawOverlay?.updateResponse(text, sentences: sentences)
     }
 
     func openClawDidFinish(question: String, answer: String) {
         stopWaveformAnimation()
-        openClawOverlay?.updateResponse(answer)
-        openClawOverlay?.complete()
+        // The final text already reached the overlay through openClawDidReceiveResponse.
+        openClawOverlay?.complete(question: question)
         refreshOpenClawStatusHint()
     }
 

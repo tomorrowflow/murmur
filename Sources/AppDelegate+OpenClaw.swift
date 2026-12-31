@@ -114,6 +114,10 @@ extension AppDelegate {
         refreshOpenClawStatusHint()
     }
 
+    func openClawTTSWillSpeak(sentenceIndex: Int) {
+        openClawOverlay?.speaking(sentenceIndex: sentenceIndex)
+    }
+
     func openClawTTSDidFinish() {
         openClawOverlay?.ttsFinished()
         refreshOpenClawStatusHint()

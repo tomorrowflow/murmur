@@ -14,6 +14,8 @@ protocol OpenClawRecordingManagerDelegate: AnyObject {
     func openClawDidFail(error: String)
     func openClawRecordingWasCancelled()
     func openClawTTSDidStart()
+    /// The sentence at this index of `OpenClawResponseFilter.spokenSentences` starts playing.
+    func openClawTTSWillSpeak(sentenceIndex: Int)
     func openClawTTSDidFinish()
 }
 
@@ -57,7 +59,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
     // Streaming TTS (all accessed on main thread only)
     private var ttsQueuedCount = 0  // number of complete sentences already queued
-    private var ttsSentenceQueue: [String] = []
+    private var ttsSentenceQueue: [(index: Int, text: String)] = []
     private var ttsQueueTask: Task<Void, Never>?
     /// Incremented on every consumer start so a cancelled task's epilogue
     /// can't nil out the handle of a newer consumer that replaced it.
@@ -428,6 +430,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         ttsQueueTask = Task { [weak self] in
             var hasStartedSpeaking = false
             var pendingAudio: Data? = nil  // pre-synthesized audio for the NEXT sentence
+            var pendingIndex = 0
 
             while !Task.isCancelled {
                 guard let self = self else { return }
@@ -435,6 +438,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
                 // Get current audio: either from pre-synthesis or synthesize now
                 let currentAudio: Data?
                 let currentText: String
+                let currentIndex: Int
 
                 if let presynth = pendingAudio {
                     // We already have pre-synthesized audio — just need to dequeue
@@ -450,9 +454,10 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
                     currentAudio = presynth
                     currentText = "" // already logged during pre-synth
+                    currentIndex = pendingIndex
                 } else {
                     // Dequeue next sentence or check if we're done
-                    let result: (sentence: String?, done: Bool) = await MainActor.run {
+                    let result: (sentence: (index: Int, text: String)?, done: Bool) = await MainActor.run {
                         if !self.ttsSentenceQueue.isEmpty {
                             let s = self.ttsSentenceQueue.removeFirst()
                             self.ttsSpeaking = true
@@ -471,8 +476,9 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
                         continue
                     }
 
-                    currentText = sentence
-                    currentAudio = await self.synthesizeSentence(sentence)
+                    currentText = sentence.text
+                    currentIndex = sentence.index
+                    currentAudio = await self.synthesizeSentence(sentence.text)
                 }
 
                 if !hasStartedSpeaking {
@@ -490,18 +496,20 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
                 }
 
                 // Peek at the next sentence and pre-synthesize it while playing current
-                let nextSentence: String? = await MainActor.run {
+                let nextSentence: (index: Int, text: String)? = await MainActor.run {
                     if !self.ttsSentenceQueue.isEmpty {
                         return self.ttsSentenceQueue.removeFirst()
                     }
                     return nil
                 }
 
+                await MainActor.run { self.delegate?.openClawTTSWillSpeak(sentenceIndex: currentIndex) }
                 if let next = nextSentence {
                     // Pre-synthesize next in parallel with playback of current
-                    async let nextAudio = self.synthesizeSentence(next)
+                    async let nextAudio = self.synthesizeSentence(next.text)
                     do { try await self.playWavData(audioData) } catch {}
                     pendingAudio = try? await nextAudio
+                    pendingIndex = next.index
                     // If pre-synth failed, put the sentence back
                     if pendingAudio == nil {
                         await MainActor.run {
@@ -543,20 +551,18 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             let autoTTS = ProcessInfo.processInfo.environment["OPENCLAW_AUTO_TTS"] ?? "true"
             guard autoTTS.lowercased() != "false" else { return }
 
-            let ttsFiltered = OpenClawResponseFilter.filterForTTS(filteredText)
-
-            // Split the full text into sentences
-            let sentences = SmartSentenceSplitter.splitIntoSentences(ttsFiltered)
+            // The same sentences the overlay shows, so their indices match.
+            let sentences = OpenClawResponseFilter.spokenSentences(filteredText)
 
             // All but the last sentence are "complete" — the last may still be partial
             let completeSentences = Array(sentences.dropLast())
 
             // Queue any new complete sentences beyond what we've already queued
             if completeSentences.count > self.ttsQueuedCount {
-                let newSentences = Array(completeSentences[self.ttsQueuedCount...])
-                self.ttsSentenceQueue.append(contentsOf: newSentences)
+                let range = self.ttsQueuedCount..<completeSentences.count
+                self.ttsSentenceQueue.append(contentsOf: range.map { ($0, completeSentences[$0]) })
                 self.ttsQueuedCount = completeSentences.count
-                print("OpenClaw: queued \(newSentences.count) sentence(s) for TTS: \(newSentences.map { String($0.prefix(40)) })")
+                print("OpenClaw: queued sentence(s) \(range) for TTS")
             }
         }
     }
@@ -567,14 +573,12 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
             let autoTTS = ProcessInfo.processInfo.environment["OPENCLAW_AUTO_TTS"] ?? "true"
             guard autoTTS.lowercased() != "false" else { return }
 
-            let ttsFiltered = OpenClawResponseFilter.filterForTTS(filteredText)
-
             // Queue any remaining text (last partial sentence that wasn't queued during streaming)
-            let sentences = SmartSentenceSplitter.splitIntoSentences(ttsFiltered)
+            let sentences = OpenClawResponseFilter.spokenSentences(filteredText)
             if sentences.count > self.ttsQueuedCount {
-                let remaining = Array(sentences[self.ttsQueuedCount...])
-                self.ttsSentenceQueue.append(contentsOf: remaining)
-                print("OpenClaw: queued \(remaining.count) final sentence(s) for TTS: \(remaining.map { String($0.prefix(40)) })")
+                let range = self.ttsQueuedCount..<sentences.count
+                self.ttsSentenceQueue.append(contentsOf: range.map { ($0, sentences[$0]) })
+                print("OpenClaw: queued final sentence(s) \(range) for TTS")
             }
 
             // Signal the consumer to exit after draining the queue

@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import SharedModels
 
 // MARK: - Overlay State
 
@@ -18,6 +19,10 @@ enum OpenClawOverlayState {
 class OpenClawOverlayViewModel: ObservableObject {
     @Published var state: OpenClawOverlayState = .hidden
     @Published var responseText: String = ""
+    /// The answer as it is read aloud, one entry per spoken sentence.
+    @Published var sentences: [String] = []
+    /// The sentence being read, or nil before reading starts and after it ends.
+    @Published var spokenIndex: Int?
     @Published var errorText: String = ""
     @Published var isPinned: Bool = false
     @Published var isTTSPlaying: Bool = false
@@ -38,12 +43,16 @@ class OpenClawOverlayViewModel: ObservableObject {
         if state == .listening {
             if !wasListening {
                 responseText = ""
+                sentences = []
+                spokenIndex = nil
                 errorText = ""
                 isPinned = false
                 startRecordingTimer()
             }
         } else if state == .connecting {
             responseText = ""
+            sentences = []
+            spokenIndex = nil
             errorText = ""
             isPinned = false
             stopRecordingTimer()
@@ -54,8 +63,17 @@ class OpenClawOverlayViewModel: ObservableObject {
 
     func updateResponse(_ text: String) {
         responseText = text
+        sentences = OpenClawResponseFilter.spokenSentences(text)
         state = .streaming
     }
+
+    /// Without speech the view follows the text as it streams in; with speech it follows the voice.
+    var readsAloud: Bool {
+        (ProcessInfo.processInfo.environment["OPENCLAW_AUTO_TTS"] ?? "true").lowercased() != "false"
+    }
+
+    /// Code isn't read aloud and isn't shown in the sentence view; Copy still copies it.
+    var hasUnspokenCode: Bool { responseText.contains("```") }
 
     func complete() {
         state = .complete
@@ -118,6 +136,7 @@ class OpenClawOverlayViewModel: ObservableObject {
 
     func ttsFinished() {
         isTTSPlaying = false
+        spokenIndex = nil
         if state == .complete || state == .error {
             scheduleAutoDismissIfNeeded()
         }
@@ -273,15 +292,30 @@ struct OpenClawOverlayView: View {
                     ZStack(alignment: .topTrailing) {
                         ScrollViewReader { proxy in
                             ScrollView {
-                                Text(viewModel.responseText)
-                                    .font(.system(size: 13))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .padding(.trailing, 28)
-                                    .id("responseBottom")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Array(viewModel.sentences.enumerated()), id: \.offset) { index, sentence in
+                                        sentenceRow(index: index, text: sentence)
+                                    }
+                                    if viewModel.hasUnspokenCode {
+                                        Text("Code isn't read aloud. Copy copies the full answer.")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .padding(.top, 6)
+                                    }
+                                    Color.clear.frame(height: 1).id("responseBottom")
+                                }
+                                .padding(12)
+                                .padding(.trailing, 28)
+                            }
+                            .onChange(of: viewModel.spokenIndex) { index in
+                                guard let index else { return }
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo("oc-\(index)", anchor: .center)
+                                }
                             }
                             .onChange(of: viewModel.responseText) { _ in
+                                // With speech, the view moves with the voice instead.
+                                guard !viewModel.readsAloud else { return }
                                 withAnimation {
                                     proxy.scrollTo("responseBottom", anchor: .bottom)
                                 }
@@ -323,6 +357,25 @@ struct OpenClawOverlayView: View {
                 viewModel.mouseExited()
             }
         }
+    }
+
+    /// Same look as Read Aloud: the sentence being read is highlighted, read ones fade.
+    private func sentenceRow(index: Int, text: String) -> some View {
+        let spoken = viewModel.spokenIndex
+        let isActive = index == spoken
+        let isPast = spoken.map { index < $0 } ?? false
+        let color: Color = spoken == nil ? .primary : (isActive ? .primary : (isPast ? .secondary.opacity(0.45) : .primary.opacity(0.7)))
+        return Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(color)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 2)
+            .padding(.horizontal, 4)
+            .background(isActive ? Color.accentColor.opacity(0.1) : Color.clear)
+            .cornerRadius(4)
+            .id("oc-\(index)")
     }
 
     private var dynamicHeight: CGFloat {
@@ -406,6 +459,12 @@ class OpenClawOverlayWindow {
     func ttsFinished() {
         DispatchQueue.main.async { [self] in
             viewModel.ttsFinished()
+        }
+    }
+
+    func speaking(sentenceIndex: Int) {
+        DispatchQueue.main.async { [self] in
+            viewModel.spokenIndex = sentenceIndex
         }
     }
 

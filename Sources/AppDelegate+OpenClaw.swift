@@ -79,6 +79,10 @@ extension AppDelegate {
         refreshOpenClawStatusHint()
     }
 
+    func openClawStageDidChange(_ stage: String) {
+        openClawOverlay?.setStage(stage)
+    }
+
     func openClawDidReceiveResponse(text: String) {
         startWaveformAnimation()
         openClawOverlay?.updateResponse(text)

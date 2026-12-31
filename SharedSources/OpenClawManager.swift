@@ -10,6 +10,9 @@ public protocol OpenClawManagerDelegate: AnyObject {
     func openClawDidReceiveFinal(runId: String, text: String, seq: Int)
     func openClawDidReceiveError(runId: String, message: String)
     func openClawDidReceiveAborted(runId: String, partialText: String?)
+    /// A run's agent moved to a new stage (`OpenClawProgress`). `ownSession` is true when the
+    /// event names this manager's session key.
+    func openClawDidReceiveProgress(runId: String, ownSession: Bool, stage: String)
 }
 
 // MARK: - Device Identity
@@ -103,6 +106,10 @@ public class OpenClawManager: NSObject {
 
     /// Assembled text per run: a chat delta carries only the appended text (main thread).
     private var runText: [String: String] = [:]
+    /// `chat.send` request id → its run id, so a refused send fails its run at once (main thread).
+    private var pendingSends: [String: String] = [:]
+    /// Agent streams already logged per run, one log line each.
+    private var loggedAgentStreams: Set<String> = []
     /// From `hello-ok.policy.tickIntervalMs`; the Gateway ticks at least this often.
     private var tickInterval: TimeInterval = 30
     private var lastFrameAt = Date()
@@ -231,6 +238,8 @@ public class OpenClawManager: NSObject {
         isPendingPairing = false
         stopSilenceWatch()
         runText.removeAll()
+        pendingSends.removeAll()
+        loggedAgentStreams.removeAll()
         fireStatusChange()
     }
 
@@ -263,6 +272,7 @@ public class OpenClawManager: NSObject {
             "params": params
         ]
 
+        pendingSends[id] = idempotencyKey
         sendJSON(frame)
         NSLog("OpenClaw: sent chat.send (idempotencyKey=\(idempotencyKey))")
         return idempotencyKey
@@ -352,6 +362,9 @@ public class OpenClawManager: NSObject {
         case "chat":
             handleChatEvent(payload)
 
+        case "agent":
+            handleAgentEvent(payload)
+
         case "tick":
             break
 
@@ -363,6 +376,22 @@ public class OpenClawManager: NSObject {
     private func handleResponse(_ json: [String: Any]) {
         let ok = json["ok"] as? Bool ?? false
         let payload = json["payload"] as? [String: Any] ?? [:]
+
+        if let id = json["id"] as? String, let runId = pendingSends.removeValue(forKey: id) {
+            if ok {
+                DispatchQueue.main.async { [weak self] in
+                    self?.delegate?.openClawDidReceiveProgress(runId: runId, ownSession: true, stage: "Waiting for OpenClaw")
+                }
+            } else {
+                let error = json["error"] as? [String: Any]
+                let message = error?["message"] as? String ?? "The gateway refused the question"
+                NSLog("OpenClaw: chat.send refused: [\(error?["code"] as? String ?? "?")] \(message)")
+                DispatchQueue.main.async { [weak self] in
+                    self?.delegate?.openClawDidReceiveError(runId: runId, message: message)
+                }
+            }
+            return
+        }
 
         if ok {
             if let payloadType = payload["type"] as? String, payloadType == "hello-ok" {
@@ -458,6 +487,21 @@ public class OpenClawManager: NSObject {
         ]
 
         sendJSON(frame)
+    }
+
+    private func handleAgentEvent(_ payload: [String: Any]) {
+        guard let runId = payload["runId"] as? String,
+              let stream = payload["stream"] as? String else { return }
+        let data = payload["data"] as? [String: Any] ?? [:]
+        if loggedAgentStreams.insert("\(runId)|\(stream)").inserted {
+            NSLog("OpenClaw: agent stream '\(stream)' for run \(runId.prefix(8))")
+        }
+        guard let stage = OpenClawProgress.stage(stream: stream, data: data) else { return }
+        let eventKey = payload["sessionKey"] as? String
+        let ownSession = eventKey.map { $0 == sessionKey || $0.hasSuffix(":" + sessionKey) } ?? false
+        DispatchQueue.main.async { [weak self] in
+            self?.delegate?.openClawDidReceiveProgress(runId: runId, ownSession: ownSession, stage: stage)
+        }
     }
 
     private func handleChatEvent(_ payload: [String: Any]) {

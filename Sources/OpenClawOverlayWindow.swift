@@ -23,6 +23,8 @@ class OpenClawOverlayViewModel: ObservableObject {
     @Published var sentences: [String] = []
     /// The sentence being read, or nil before reading starts and after it ends.
     @Published var spokenIndex: Int?
+    /// What OpenClaw is doing while the overlay waits for the answer.
+    @Published var stage: String = "Transcribing"
     @Published var errorText: String = ""
     @Published var isPinned: Bool = false
     @Published var isTTSPlaying: Bool = false
@@ -39,6 +41,7 @@ class OpenClawOverlayViewModel: ObservableObject {
     func show(state: OpenClawOverlayState) {
         cancelAutoDismiss()
         let wasListening = self.state == .listening
+        let wasProcessing = self.state == .processing
         self.state = state
         if state == .listening {
             if !wasListening {
@@ -56,6 +59,9 @@ class OpenClawOverlayViewModel: ObservableObject {
             errorText = ""
             isPinned = false
             stopRecordingTimer()
+        } else if state == .processing {
+            // The timer now counts the wait for the answer.
+            if !wasProcessing { startRecordingTimer() }
         } else {
             stopRecordingTimer()
         }
@@ -281,9 +287,17 @@ struct OpenClawOverlayView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Processing...")
+                        Text(viewModel.stage + "…")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .animation(.easeInOut(duration: 0.2), value: viewModel.stage)
+                        Spacer(minLength: 4)
+                        if viewModel.elapsedSeconds >= 2 {
+                            Text(viewModel.formattedElapsedTime)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundColor(.secondary.opacity(0.7))
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
@@ -459,6 +473,12 @@ class OpenClawOverlayWindow {
     func ttsFinished() {
         DispatchQueue.main.async { [self] in
             viewModel.ttsFinished()
+        }
+    }
+
+    func setStage(_ stage: String) {
+        DispatchQueue.main.async { [self] in
+            viewModel.stage = stage
         }
     }
 

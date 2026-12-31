@@ -9,6 +9,8 @@ import FluidAudio
 protocol OpenClawRecordingManagerDelegate: AnyObject {
     func openClawAudioLevelDidUpdate(db: Float)
     func openClawDidStartProcessing()
+    /// What is happening between the end of the question and the first words of the answer.
+    func openClawStageDidChange(_ stage: String)
     func openClawDidReceiveResponse(text: String)
     func openClawDidFinish(question: String, answer: String)
     func openClawDidFail(error: String)
@@ -218,6 +220,8 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         // Transcribe
         isProcessing = true
         delegate?.openClawDidStartProcessing()
+        lastStage = ""
+        setStage("Transcribing")
 
         Task {
             await transcribeAndSend(samples: samples)
@@ -270,6 +274,7 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         // Ensure WebSocket is connected — waits for the actual handshake
         // instead of a fixed sleep, so slow networks don't drop the question.
         if !openClawManager.isAuthenticated {
+            await MainActor.run { setStage("Connecting to OpenClaw") }
             let authenticated = await openClawManager.connectAndWaitForAuth(timeout: 10)
             if !authenticated {
                 endProcessing()
@@ -279,9 +284,20 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
         }
 
         // Send to OpenClaw
-        let runId = openClawManager.sendChat(text: text)
-        currentRunId = runId
-        armResponseWatchdog()
+        await MainActor.run {
+            setStage("Sending to OpenClaw")
+            currentRunId = openClawManager.sendChat(text: text)
+            armResponseWatchdog()
+        }
+    }
+
+    private var lastStage = ""
+
+    private func setStage(_ stage: String) {
+        guard stage != lastStage else { return }
+        lastStage = stage
+        print("OpenClaw: stage — \(stage)")
+        delegate?.openClawStageDidChange(stage)
     }
 
     @MainActor
@@ -709,6 +725,13 @@ class OpenClawRecordingManager: OpenClawManagerDelegate {
 
         currentRunId = nil
         removeEscapeMonitor()
+    }
+
+    func openClawDidReceiveProgress(runId: String, ownSession: Bool, stage: String) {
+        guard isProcessing, currentRunId != nil, runId == currentRunId || ownSession else { return }
+        // The agent is working (tools can take minutes): push the no-response deadline out.
+        armResponseWatchdog()
+        setStage(stage)
     }
 
     func openClawDidReceiveError(runId: String, message: String) {

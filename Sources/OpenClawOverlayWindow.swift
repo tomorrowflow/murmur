@@ -445,7 +445,11 @@ struct OpenClawOverlayView: View {
         case .hidden: return 0
         case .connecting, .listening, .processing: return 100
         case .error: return 120
-        case .streaming, .complete: return min(330, max(140, CGFloat(viewModel.responseText.count / 2) + 100))
+        // From the rows, not the raw text: rows already read aloud stay fixed, so the overlay
+        // can only grow during an answer.
+        case .streaming, .complete:
+            let characters = viewModel.sentences.reduce(0) { $0 + $1.count }
+            return min(330, max(140, CGFloat(characters / 2) + 100))
         }
     }
 

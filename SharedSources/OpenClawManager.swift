@@ -106,6 +106,8 @@ public class OpenClawManager: NSObject {
 
     /// Assembled text per run: a chat delta carries only the appended text (main thread).
     private var runText: [String: String] = [:]
+    /// The last non-empty text passed on per run, to compare with the final message.
+    private var shownText: [String: String] = [:]
     /// `chat.send` request id → its run id, so a refused send fails its run at once (main thread).
     private var pendingSends: [String: String] = [:]
     /// Agent streams already logged per run, one log line each.
@@ -238,6 +240,7 @@ public class OpenClawManager: NSObject {
         isPendingPairing = false
         stopSilenceWatch()
         runText.removeAll()
+        shownText.removeAll()
         pendingSends.removeAll()
         loggedAgentStreams.removeAll()
         fireStatusChange()
@@ -514,12 +517,16 @@ public class OpenClawManager: NSObject {
         switch state {
         case "delta":
             runText[runId] = text
+            // Before the final message the Gateway clears the live preview (`replace` with an
+            // empty `deltaText`). Passing that on blanked and shrank the overlay for an instant.
+            guard !text.isEmpty else { return }
+            shownText[runId] = text
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.openClawDidReceiveDelta(runId: runId, text: text, seq: seq)
             }
 
         case "final":
-            if let streamed = runText[runId], streamed != text {
+            if let streamed = shownText.removeValue(forKey: runId), streamed != text {
                 let same = zip(streamed, text).prefix { $0 == $1 }.count
                 NSLog("OpenClaw: final text differs from the streamed text (streamed \(streamed.count), final \(text.count) chars, first difference at \(same))")
             }
@@ -530,6 +537,7 @@ public class OpenClawManager: NSObject {
 
         case "error":
             runText[runId] = nil
+            shownText[runId] = nil
             let errorMessage = payload["errorMessage"] as? String ?? "Unknown error"
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.openClawDidReceiveError(runId: runId, message: errorMessage)
@@ -537,6 +545,7 @@ public class OpenClawManager: NSObject {
 
         case "aborted":
             runText[runId] = nil
+            shownText[runId] = nil
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.openClawDidReceiveAborted(runId: runId, partialText: text.isEmpty ? nil : text)
             }
@@ -611,6 +620,7 @@ public class OpenClawManager: NSObject {
         webSocketTask = nil
         stopSilenceWatch()
         runText.removeAll()
+        shownText.removeAll()
         fireStatusChange()
 
         delegate?.openClawDidDisconnect(error: error)

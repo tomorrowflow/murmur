@@ -10,6 +10,9 @@ public protocol OpenClawManagerDelegate: AnyObject {
     func openClawDidReceiveFinal(runId: String, text: String, seq: Int)
     func openClawDidReceiveError(runId: String, message: String)
     func openClawDidReceiveAborted(runId: String, partialText: String?)
+    /// A run's agent moved to a new stage (`OpenClawProgress`). `ownSession` is true when the
+    /// event names this manager's session key.
+    func openClawDidReceiveProgress(runId: String, ownSession: Bool, stage: String)
 }
 
 // MARK: - Device Identity
@@ -100,6 +103,19 @@ public class OpenClawManager: NSObject {
     private var webSocketTask: URLSessionWebSocketTask?
     private var urlSession: URLSession!
     private var listenTask: Task<Void, Never>?
+
+    /// Assembled text per run: a chat delta carries only the appended text (main thread).
+    private var runText: [String: String] = [:]
+    /// The last non-empty text passed on per run, to compare with the final message.
+    private var shownText: [String: String] = [:]
+    /// `chat.send` request id → its run id, so a refused send fails its run at once (main thread).
+    private var pendingSends: [String: String] = [:]
+    /// Agent streams already logged per run, one log line each.
+    private var loggedAgentStreams: Set<String> = []
+    /// From `hello-ok.policy.tickIntervalMs`; the Gateway ticks at least this often.
+    private var tickInterval: TimeInterval = 30
+    private var lastFrameAt = Date()
+    private var silenceTimer: Timer?
 
     public private(set) var isConnected = false
     public private(set) var isAuthenticated = false
@@ -222,6 +238,11 @@ public class OpenClawManager: NSObject {
         isConnected = false
         isAuthenticated = false
         isPendingPairing = false
+        stopSilenceWatch()
+        runText.removeAll()
+        shownText.removeAll()
+        pendingSends.removeAll()
+        loggedAgentStreams.removeAll()
         fireStatusChange()
     }
 
@@ -254,6 +275,7 @@ public class OpenClawManager: NSObject {
             "params": params
         ]
 
+        pendingSends[id] = idempotencyKey
         sendJSON(frame)
         NSLog("OpenClaw: sent chat.send (idempotencyKey=\(idempotencyKey))")
         return idempotencyKey
@@ -314,6 +336,7 @@ public class OpenClawManager: NSObject {
     }
 
     private func handleMessage(_ message: URLSessionWebSocketTask.Message) {
+        lastFrameAt = Date()
         guard case .string(let text) = message,
               let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -342,6 +365,9 @@ public class OpenClawManager: NSObject {
         case "chat":
             handleChatEvent(payload)
 
+        case "agent":
+            handleAgentEvent(payload)
+
         case "tick":
             break
 
@@ -354,12 +380,32 @@ public class OpenClawManager: NSObject {
         let ok = json["ok"] as? Bool ?? false
         let payload = json["payload"] as? [String: Any] ?? [:]
 
+        if let id = json["id"] as? String, let runId = pendingSends.removeValue(forKey: id) {
+            if ok {
+                DispatchQueue.main.async { [weak self] in
+                    self?.delegate?.openClawDidReceiveProgress(runId: runId, ownSession: true, stage: "Waiting for OpenClaw")
+                }
+            } else {
+                let error = json["error"] as? [String: Any]
+                let message = error?["message"] as? String ?? "The gateway refused the question"
+                NSLog("OpenClaw: chat.send refused: [\(error?["code"] as? String ?? "?")] \(message)")
+                DispatchQueue.main.async { [weak self] in
+                    self?.delegate?.openClawDidReceiveError(runId: runId, message: message)
+                }
+            }
+            return
+        }
+
         if ok {
             if let payloadType = payload["type"] as? String, payloadType == "hello-ok" {
                 isAuthenticated = true
                 reconnectAttempt = 0
                 isPendingPairing = false
-                NSLog("OpenClaw: authenticated successfully")
+                let server = payload["server"] as? [String: Any]
+                let policy = payload["policy"] as? [String: Any]
+                if let ms = (policy?["tickIntervalMs"] as? NSNumber)?.doubleValue, ms > 0 { tickInterval = ms / 1000 }
+                NSLog("OpenClaw: authenticated successfully (gateway \(server?["version"] as? String ?? "?"), protocol \(payload["protocol"] ?? "?"), tick \(Int(tickInterval))s)")
+                startSilenceWatch()
                 fireStatusChange()
                 DispatchQueue.main.async { [weak self] in
                     self?.delegate?.openClawDidConnect()
@@ -396,7 +442,9 @@ public class OpenClawManager: NSObject {
         let clientMode = "cli"
         let role = "operator"
         let scopes = ["operator.read", "operator.write"]
-        let signedAt = Int(Date().timeIntervalSince1970 * 1000)
+        // The Gateway checks the signature time against its own clock: sign with the challenge's
+        // `ts`. Older Gateways sent no `ts`; fall back to this Mac's clock for them.
+        let signedAt = (payload["ts"] as? NSNumber)?.intValue ?? Int(Date().timeIntervalSince1970 * 1000)
 
         // Build v3 signature payload:
         // v3|<deviceId>|<clientId>|<clientMode>|<role>|<scopes>|<signedAtMs>|<token>|<nonce>|<platform>|<deviceFamily>
@@ -426,7 +474,7 @@ public class OpenClawManager: NSObject {
                 "client": [
                     "id": clientId,
                     "displayName": "Murmur",
-                    "version": "1.0.0",
+                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
                     "platform": "macos",
                     "mode": clientMode
                 ],
@@ -444,58 +492,67 @@ public class OpenClawManager: NSObject {
         sendJSON(frame)
     }
 
+    private func handleAgentEvent(_ payload: [String: Any]) {
+        guard let runId = payload["runId"] as? String,
+              let stream = payload["stream"] as? String else { return }
+        let data = payload["data"] as? [String: Any] ?? [:]
+        if loggedAgentStreams.insert("\(runId)|\(stream)").inserted {
+            NSLog("OpenClaw: agent stream '\(stream)' for run \(runId.prefix(8))")
+        }
+        guard let stage = OpenClawProgress.stage(stream: stream, data: data) else { return }
+        let eventKey = payload["sessionKey"] as? String
+        let ownSession = eventKey.map { $0 == sessionKey || $0.hasSuffix(":" + sessionKey) } ?? false
+        DispatchQueue.main.async { [weak self] in
+            self?.delegate?.openClawDidReceiveProgress(runId: runId, ownSession: ownSession, stage: stage)
+        }
+    }
+
     private func handleChatEvent(_ payload: [String: Any]) {
         guard let state = payload["state"] as? String,
               let runId = payload["runId"] as? String else { return }
 
         let seq = payload["seq"] as? Int ?? 0
+        let text = OpenClawChatText.apply(payload, to: runText[runId] ?? "")
 
         switch state {
-        case "delta", "final":
-            let text = extractText(from: payload)
-            if state == "delta" {
-                DispatchQueue.main.async { [weak self] in
-                    self?.delegate?.openClawDidReceiveDelta(runId: runId, text: text, seq: seq)
-                }
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    self?.delegate?.openClawDidReceiveFinal(runId: runId, text: text, seq: seq)
-                }
+        case "delta":
+            runText[runId] = text
+            // Before the final message the Gateway clears the live preview (`replace` with an
+            // empty `deltaText`). Passing that on blanked and shrank the overlay for an instant.
+            guard !text.isEmpty else { return }
+            shownText[runId] = text
+            DispatchQueue.main.async { [weak self] in
+                self?.delegate?.openClawDidReceiveDelta(runId: runId, text: text, seq: seq)
+            }
+
+        case "final":
+            if let streamed = shownText.removeValue(forKey: runId), streamed != text {
+                let same = zip(streamed, text).prefix { $0 == $1 }.count
+                NSLog("OpenClaw: final text differs from the streamed text (streamed \(streamed.count), final \(text.count) chars, first difference at \(same))")
+            }
+            runText[runId] = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.delegate?.openClawDidReceiveFinal(runId: runId, text: text, seq: seq)
             }
 
         case "error":
+            runText[runId] = nil
+            shownText[runId] = nil
             let errorMessage = payload["errorMessage"] as? String ?? "Unknown error"
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.openClawDidReceiveError(runId: runId, message: errorMessage)
             }
 
         case "aborted":
-            let partialText = extractText(from: payload)
+            runText[runId] = nil
+            shownText[runId] = nil
             DispatchQueue.main.async { [weak self] in
-                self?.delegate?.openClawDidReceiveAborted(runId: runId, partialText: partialText.isEmpty ? nil : partialText)
+                self?.delegate?.openClawDidReceiveAborted(runId: runId, partialText: text.isEmpty ? nil : text)
             }
 
         default:
             break
         }
-    }
-
-    private func extractText(from payload: [String: Any]) -> String {
-        guard let message = payload["message"] as? [String: Any] else { return "" }
-
-        // Content can be an array of content blocks or a direct text field
-        if let content = message["content"] as? [[String: Any]] {
-            return content.compactMap { block -> String? in
-                guard block["type"] as? String == "text" else { return nil }
-                return block["text"] as? String
-            }.joined()
-        }
-
-        if let text = message["text"] as? String {
-            return text
-        }
-
-        return ""
     }
 
     // MARK: - Private: Helpers
@@ -521,6 +578,31 @@ public class OpenClawManager: NSObject {
 
     // MARK: - Private: Reconnection
 
+    // MARK: - Private: Silence
+
+    /// A connection that went quiet (sleep, network change, a Gateway that vanished) can look
+    /// open forever. The Gateway ticks every `tickInterval`; like its reference client, close
+    /// after two intervals without any frame and reconnect.
+    private func startSilenceWatch() {
+        silenceTimer?.invalidate()
+        lastFrameAt = Date()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: tickInterval, repeats: true) { [weak self] _ in
+            guard let self = self, self.isAuthenticated else { return }
+            let silent = Date().timeIntervalSince(self.lastFrameAt)
+            guard silent > 2 * self.tickInterval else { return }
+            NSLog("OpenClaw: no frames for \(Int(silent))s — reconnecting")
+            let task = self.webSocketTask
+            self.handleDisconnect(error: NSError(domain: "OpenClaw", code: 4000, userInfo: [
+                NSLocalizedDescriptionKey: "The gateway stopped responding"]))
+            task?.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
+    private func stopSilenceWatch() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+    }
+
     private func handleDisconnect(error: Error?) {
         // Both the receive-loop failure and URLSession's didCloseWith fire
         // for a single drop. Serialize on main so the guard below reliably
@@ -536,6 +618,9 @@ public class OpenClawManager: NSObject {
         isConnected = false
         isAuthenticated = false
         webSocketTask = nil
+        stopSilenceWatch()
+        runText.removeAll()
+        shownText.removeAll()
         fireStatusChange()
 
         delegate?.openClawDidDisconnect(error: error)
@@ -580,5 +665,25 @@ extension OpenClawManager: URLSessionWebSocketDelegate {
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         NSLog("OpenClaw: WebSocket closed (code=\(closeCode.rawValue))")
         handleDisconnect(error: nil)
+    }
+}
+
+/// Assembles a run's text from `chat` events. Since protocol v4 a delta carries only the
+/// appended text in `deltaText` (`replace: true` makes it the whole text); the first text frame
+/// of a run, and older Gateways, send the complete `message` instead.
+enum OpenClawChatText {
+    static func apply(_ payload: [String: Any], to current: String) -> String {
+        if let message = payload["message"] as? [String: Any] {
+            return text(of: message)
+        }
+        guard let delta = payload["deltaText"] as? String else { return current }
+        return (payload["replace"] as? Bool ?? false) ? delta : current + delta
+    }
+
+    static func text(of message: [String: Any]) -> String {
+        if let content = message["content"] as? [[String: Any]] {
+            return content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
+        }
+        return message["text"] as? String ?? ""
     }
 }

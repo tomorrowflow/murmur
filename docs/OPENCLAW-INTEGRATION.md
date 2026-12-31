@@ -3,6 +3,20 @@
 > Development guide for adding an OpenClaw voice interaction mode to murmur.
 > This is an **additive** integration — no existing features are modified or removed.
 
+> **Status (December 2026).** This is the original design spec. The code in
+> `SharedSources/OpenClawManager.swift` and `Sources/OpenClawRecordingManager.swift` is the
+> source of truth; parts of this document (shortcuts, settings layout, TTS design) describe the
+> first version. The protocol sections are updated to the Gateway protocol as of OpenClaw
+> 2026.12.24 ([docs](https://docs.openclaw.ai/gateway/protocol)):
+>
+> - Protocol **v4** (`minProtocol: 4`, `maxProtocol: 4`); operator clients can't use v3 any more.
+> - Device signature payload **v3**, signed with the challenge's `ts` as `device.signedAt`.
+> - `chat` deltas carry only the appended text in `deltaText` (`replace: true` replaces the whole
+>   text). Only the first text frame of a run includes the full `message`.
+> - `hello-ok.policy.tickIntervalMs` (15 s by default) sets the tick; a connection silent for two
+>   intervals is dead and is reconnected.
+> - Speech uses Murmur's shared voices (Kokoro or NeuTTS), chosen per feature in Settings.
+
 ---
 
 ## 1. Overview & Architecture
@@ -57,11 +71,9 @@ The user presses a new keyboard shortcut (`Cmd+Option+O`) to record voice. The e
 | Existing Feature | Relationship |
 |---|---|
 | `Cmd+Opt+Z` (WhisperKit recording) | Mutual exclusion — cannot run simultaneously |
-| `Cmd+Opt+X` (Gemini recording) | Mutual exclusion — cannot run simultaneously |
-| `Cmd+Opt+S` (Read selected text) | Independent — OpenClaw TTS uses Kokoro, not Gemini |
+| `Cmd+Opt+S` (Read selected text) | Independent — both use Murmur's shared voices |
 | `Cmd+Opt+C` (Screen recording) | Mutual exclusion — cannot run simultaneously |
 | `AudioTranscriptionManager` | **Reused** — provides audio capture + STT |
-| `GeminiStreamingPlayer` | Available as **fallback TTS** if Kokoro unavailable |
 | `TranscriptionHistory` | **Reused** — OpenClaw interactions saved to history |
 | `ModelStateManager` | **Extended** — new properties for Kokoro TTS model state |
 | Status bar indicators | **Reused** — same `updateStatusBarWithLevel()` pattern |
@@ -141,8 +153,8 @@ Client                                  Gateway
   │      { nonce: "<uuid>", ts: <ms> }     │
   │                                        │
   │──── req: connect ──────────────────────►│  (2) Auth + protocol negotiation
-  │     { minProtocol: 3,                  │
-  │       maxProtocol: 3,                  │
+  │     { minProtocol: 4,                  │
+  │       maxProtocol: 4,                  │
   │       client: { ... },                 │
   │       auth: { token: "..." } }         │
   │                                        │
@@ -193,8 +205,8 @@ Client sends as the first (and only pre-auth) request:
   "id": "req-001",
   "method": "connect",
   "params": {
-    "minProtocol": 3,
-    "maxProtocol": 3,
+    "minProtocol": 4,
+    "maxProtocol": 4,
     "client": {
       "id": "murmur",
       "displayName": "Murmur",
@@ -213,8 +225,8 @@ Client sends as the first (and only pre-auth) request:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `minProtocol` | integer | Yes | Minimum protocol version (use `3`) |
-| `maxProtocol` | integer | Yes | Maximum protocol version (use `3`) |
+| `minProtocol` | integer | Yes | Minimum protocol version (use `4`) |
+| `maxProtocol` | integer | Yes | Maximum protocol version (use `4`) |
 | `client.id` | string | Yes | Client identifier |
 | `client.displayName` | string | No | Human-readable name |
 | `client.version` | string | Yes | Client version string |
@@ -226,7 +238,7 @@ Client sends as the first (and only pre-auth) request:
 | `device.id` | string | No | Device ID (derived from public key) |
 | `device.publicKey` | string | No | Base64-URL Ed25519 public key |
 | `device.signature` | string | No | Base64-URL Ed25519 signature |
-| `device.signedAt` | integer | No | Signature timestamp (ms) |
+| `device.signedAt` | integer | No | Signature timestamp (ms): the `ts` from `connect.challenge` |
 | `device.nonce` | string | No | Nonce from connect.challenge (required for non-local) |
 | `caps` | string[] | No | Client capabilities |
 | `commands` | string[] | No | Supported commands |
@@ -337,14 +349,17 @@ Client sends as the first (and only pre-auth) request:
     "sessionKey": "voice-assistant",
     "seq": 1,
     "state": "delta",
-    "message": {
-      "role": "assistant",
-      "content": [{ "type": "text", "text": "The weather today is..." }],
-      "timestamp": 1708000001000
-    }
+    "deltaText": " is sunny",
+    "replace": false
   }
 }
 ```
+
+A delta carries only the appended text. The first text frame of a run also includes the full
+`message` snapshot (which already contains its `deltaText`); later deltas omit it. With
+`replace: true`, `deltaText` is the entire text. Murmur assembles the text per run
+(`OpenClawChatText` in `OpenClawManager.swift`) and still accepts the cumulative `message`
+frames older Gateways sent.
 
 **Final** (complete response):
 
@@ -406,7 +421,9 @@ Client sends as the first (and only pre-auth) request:
 | `sessionKey` | string | Session identifier |
 | `seq` | integer | Sequence number (0-indexed, per run) |
 | `state` | enum | `"delta"` \| `"final"` \| `"aborted"` \| `"error"` |
-| `message` | object? | Present for `delta`, `final`, `aborted`; absent for `error` |
+| `deltaText` | string? | `delta` only: the appended text (the whole text when `replace` is true) |
+| `replace` | bool? | `delta` only: `deltaText` replaces the text instead of appending |
+| `message` | object? | Full snapshot: on the first text frame of a run, and usually on `final`/`aborted` |
 | `message.role` | string | Always `"assistant"` |
 | `message.content` | array | `[{ type: "text", text: "..." }]` |
 | `message.timestamp` | number | Unix milliseconds |
@@ -418,7 +435,7 @@ Client sends as the first (and only pre-auth) request:
 
 ### Tick Events (Keepalive)
 
-The gateway sends `tick` events every 30 seconds. The client should handle these to detect connection health:
+The gateway sends `tick` events every `hello-ok.policy.tickIntervalMs` (15 s by default, 30 s before `hello-ok`). Murmur records the time of every frame and reconnects when two intervals pass without one, as the reference client does (it closes with code `4000`):
 
 ```json
 {
@@ -515,7 +532,7 @@ class KokoroTTSPlayer {
 
 - Calls `TtSManager.synthesize(text:)` to get WAV audio data (24kHz mono)
 - Converts WAV data to `AVAudioPCMBuffer`
-- Plays via `AVAudioEngine` + `AVAudioPlayerNode` (same pattern as `GeminiStreamingPlayer`)
+- Plays via `AVAudioEngine` + `AVAudioPlayerNode`
 - Optional `AVAudioUnitTimePitch` for speed adjustment
 - Cancellation support via `Task.isCancelled`
 
@@ -793,13 +810,12 @@ Persist selection in UserDefaults:
 
 ```swift
 // New UserDefaults keys:
-// "selectedTtsProvider" -> "kokoro" | "gemini"
 // "selectedKokoroVoice" -> "af_heart" (default)
 ```
 
 ### Audio Playback
 
-`KokoroTTSPlayer.swift` design (reuses pattern from `GeminiStreamingPlayer.swift:11-24`):
+`KokoroTTSPlayer.swift` design:
 
 ```swift
 class KokoroTTSPlayer {
@@ -821,7 +837,6 @@ class KokoroTTSPlayer {
 
     func speak(_ text: String) async throws {
         guard let ttsManager = ModelStateManager.shared.loadedTtsManager else {
-            // Fallback to Gemini TTS if configured
             throw KokoroTTSError.modelNotLoaded
         }
         isCurrentlyPlaying = true
@@ -845,7 +860,7 @@ class KokoroTTSPlayer {
 
     private func createPCMBuffer(from wavData: Data) throws -> AVAudioPCMBuffer {
         // Parse WAV header, extract PCM samples
-        // Convert Int16 -> Float32 (same as GeminiStreamingPlayer.swift:200-221)
+        // Convert Int16 -> Float32
         // Return AVAudioPCMBuffer at 24kHz mono
     }
 }
@@ -857,7 +872,6 @@ Add a new model card to `Sources/ModelCardViews.swift` (same style as `ParakeetM
 
 - TTS model card with download/load button and loading indicator
 - Voice selector dropdown (48 Kokoro voices, default: `af_heart`)
-- TTS provider toggle: Kokoro (local CoreML) vs Gemini (cloud)
 - "Test" button to play sample audio ("Hello, this is a test of Kokoro text-to-speech.")
 
 ---
@@ -885,7 +899,6 @@ TTS_PROVIDER=kokoro
 | `OPENCLAW_SESSION_KEY` | `voice-assistant` | Session key for conversation grouping |
 | `OPENCLAW_AUTO_TTS` | `true` | Automatically speak responses via TTS |
 | `KOKORO_VOICE` | `af_heart` | Kokoro voice ID (48 available) |
-| `TTS_PROVIDER` | `kokoro` | `kokoro` (local CoreML) or `gemini` (cloud fallback) |
 
 Update `.env.example` to include these new variables.
 
@@ -947,11 +960,6 @@ KeyboardShortcuts.onKeyUp(for: .openclawRecording) { [weak self] in
         // Show notification: "Cannot start — WhisperKit recording is active"
         return
     }
-    // Mutual exclusion with Gemini recording
-    if self.geminiAudioManager.isRecording {
-        // Show notification: "Cannot start — Gemini recording is active"
-        return
-    }
 
     self.openClawRecordingManager?.toggleRecording()
 }
@@ -969,12 +977,11 @@ menu.addItem(NSMenuItem(title: "OpenClaw: Press Command+Option+O", action: nil, 
 |---|---|---|
 | Audio capture + STT | `AudioTranscriptionManager` | Reuse recording + transcription flow; instead of pasting text, send to OpenClaw |
 | Primary TTS | `KokoroTTSPlayer` (new) | Native CoreML via FluidAudio `TtSManager` |
-| Fallback TTS | `GeminiStreamingPlayer` + `GeminiAudioCollector` | Optional cloud fallback when Kokoro unavailable |
 | Status bar levels | `updateStatusBarWithLevel()` (main.swift:581-608) | Same dB -> bar visualization during recording |
 | Processing indicator | `startTranscriptionIndicator()` (main.swift:610-642) | Same animated "Processing..." display |
 | History | `TranscriptionHistory.shared.addEntry()` | Save OpenClaw Q&A pairs |
 | Sentence splitting | `SmartSentenceSplitter` (SharedSources/) | Split long responses for TTS chunks |
-| Audio format | 24kHz mono (same as Gemini) | Same `AVAudioFormat` and buffer conversion |
+| Audio format | 24kHz mono | Same `AVAudioFormat` and buffer conversion |
 
 ---
 
@@ -1046,7 +1053,6 @@ OpenClawRecordingManager.toggleRecording()
                 │     TtSManager.synthesize(text:) → WAV data (24kHz mono)
                 │     Native CoreML inference on Apple Neural Engine
                 │     WAV → AVAudioPCMBuffer → AVAudioEngine playback
-                │     (fallback: GeminiStreamingPlayer if Kokoro unavailable)
                 │     │
                 │     ▼
                 │   Auto-dismiss overlay after TTS completes
@@ -1093,7 +1099,6 @@ Add an **"OpenClaw"** section to `Sources/UnifiedManagerWindow.swift` (new tab, 
 │  │  │  ████████████████████ 100% ✓ Loaded         │ ││
 │  │  └─────────────────────────────────────────────┘ ││
 │  │                                                   ││
-│  │  Provider:  (●) Kokoro (local)  ( ) Gemini       ││
 │  │  Voice:     [af_heart                  ▼]        ││
 │  │  Auto-TTS:  [✓]                                  ││
 │  │  [Test TTS]                                       ││
@@ -1147,15 +1152,17 @@ For remote connections requiring device-level authentication (not needed for loc
 ### Signature Payload Format
 
 ```
-v2|<deviceId>|<clientId>|<clientMode>|<role>|<scopes>|<signedAtMs>|<token>|<nonce>
+v3|<deviceId>|<clientId>|<clientMode>|<role>|<scopes>|<signedAtMs>|<token>|<nonce>|<platform>|<deviceFamily>
 ```
+
+`v2` (without platform and device family) is still accepted; Murmur signs `v3`.
 
 - `deviceId`: Derived from Ed25519 public key
 - `clientId`: `"murmur"`
 - `clientMode`: `"operator"`
 - `role`: `"operator"`
 - `scopes`: comma-separated (e.g., `"operator.admin"`)
-- `signedAtMs`: Current timestamp in milliseconds
+- `signedAtMs`: the `ts` from `connect.challenge` (the Gateway compares it with its own clock)
 - `token`: Auth token or empty string
 - `nonce`: UUID from `connect.challenge` event
 
@@ -1172,25 +1179,20 @@ Signatures must be within ±10 minutes of server time.
 | Constant | Value | Reference |
 |---|---|---|
 | Default port | `18789` | `server.impl.ts:162` |
-| Protocol version | `3` | `protocol-schemas.ts:262` |
-| Handshake timeout | 10,000ms | `server-constants.ts` |
+| Protocol version | `4` (nodes may still use `3`) | `src/gateway/protocol/schema.ts` |
+| Handshake timeout | 30,000ms (65,000ms with an `Origin` header) | `OPENCLAW_HANDSHAKE_TIMEOUT_MS` |
 | Max payload | 25 MB | `server-constants.ts` |
 | Max buffered bytes | 50 MB per connection | `server-constants.ts` |
-| Tick interval | 30,000ms | `server-constants.ts` |
+| Tick interval | `policy.tickIntervalMs` from `hello-ok` (15,000ms default; 30,000ms before `hello-ok`) | protocol docs |
+| Close on silence | Code `4000` after two tick intervals | protocol docs |
 | Dedupe TTL | 5 minutes | `server-constants.ts` |
 | Delta throttle | 150ms | `server-chat.ts:245` |
 | Signature skew tolerance | 10 minutes | `device-auth.ts` |
 
 ---
 
-## Appendix C: Existing Keyboard Shortcuts Reference
+## Appendix C: Keyboard Shortcuts
 
-| Shortcut | Name | Action | File:Line |
-|---|---|---|---|
-| `Cmd+Opt+Z` | `startRecording` | WhisperKit/Parakeet audio recording | `main.swift:107` |
-| `Cmd+Opt+X` | `geminiAudioRecording` | Gemini API audio recording | `main.swift:108` |
-| `Cmd+Opt+A` | `showHistory` | Show transcription history | `main.swift:109` |
-| `Cmd+Opt+S` | `readSelectedText` | Read selected text (TTS) | `main.swift:110` |
-| `Cmd+Opt+C` | `toggleScreenRecording` | Toggle screen recording | `main.swift:111` |
-| `Cmd+Opt+V` | `pasteLastTranscription` | Paste last transcription | `main.swift:112` |
-| **`Cmd+Opt+O`** | **`openclawRecording`** | **OpenClaw voice interaction** | **(new)** |
+The shortcuts in the original spec have changed. See the table in the top-level
+[README](../README.md#keyboard-shortcuts); OpenClaw is ⌘⌥O, and a Left Option double-tap
+interrupts it with a question.

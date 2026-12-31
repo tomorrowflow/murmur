@@ -1,5 +1,6 @@
 import Cocoa
 import SwiftUI
+import SharedModels
 
 // MARK: - Overlay State
 
@@ -18,6 +19,19 @@ enum OpenClawOverlayState {
 class OpenClawOverlayViewModel: ObservableObject {
     @Published var state: OpenClawOverlayState = .hidden
     @Published var responseText: String = ""
+    /// The answer as it is read aloud, one entry per spoken sentence.
+    @Published var sentences: [String] = []
+    /// The sentence being read, or nil before reading starts and after it ends.
+    @Published var spokenIndex: Int?
+    /// What OpenClaw is doing while the overlay waits for the answer.
+    @Published var stage: String = "Transcribing"
+    @Published var isPaused = false
+    @Published var isMuted = UserDefaults.standard.bool(forKey: "openClaw.muted")
+    /// The question of the answer on screen, for the Markdown export.
+    var question = ""
+    var onPlayPause: (() -> Void)?
+    var onMuteToggled: ((Bool) -> Void)?
+    var onExportMarkdown: (() -> Void)?
     @Published var errorText: String = ""
     @Published var isPinned: Bool = false
     @Published var isTTSPlaying: Bool = false
@@ -34,30 +48,50 @@ class OpenClawOverlayViewModel: ObservableObject {
     func show(state: OpenClawOverlayState) {
         cancelAutoDismiss()
         let wasListening = self.state == .listening
+        let wasProcessing = self.state == .processing
         self.state = state
         if state == .listening {
             if !wasListening {
                 responseText = ""
+                isPaused = false
+                sentences = []
+                spokenIndex = nil
                 errorText = ""
                 isPinned = false
                 startRecordingTimer()
             }
         } else if state == .connecting {
             responseText = ""
+            sentences = []
+            spokenIndex = nil
             errorText = ""
             isPinned = false
             stopRecordingTimer()
+        } else if state == .processing {
+            // The timer now counts the wait for the answer.
+            if !wasProcessing { startRecordingTimer() }
         } else {
             stopRecordingTimer()
         }
     }
 
-    func updateResponse(_ text: String) {
-        responseText = text
-        state = .streaming
+    func updateResponse(_ text: String, sentences: [String]) {
+        // Publish only real changes: every assignment re-renders all rows.
+        if responseText != text { responseText = text }
+        if self.sentences != sentences { self.sentences = sentences }
+        if state != .streaming && state != .complete { state = .streaming }
     }
 
-    func complete() {
+    /// Without speech the view follows the text as it streams in; with speech it follows the voice.
+    var readsAloud: Bool {
+        (ProcessInfo.processInfo.environment["OPENCLAW_AUTO_TTS"] ?? "true").lowercased() != "false"
+    }
+
+    /// Code isn't read aloud and isn't shown in the sentence view; Copy still copies it.
+    var hasUnspokenCode: Bool { responseText.contains("```") }
+
+    func complete(question: String) {
+        self.question = question
         state = .complete
         scheduleAutoDismissIfNeeded()
     }
@@ -118,6 +152,8 @@ class OpenClawOverlayViewModel: ObservableObject {
 
     func ttsFinished() {
         isTTSPlaying = false
+        isPaused = false
+        spokenIndex = nil
         if state == .complete || state == .error {
             scheduleAutoDismissIfNeeded()
         }
@@ -192,11 +228,12 @@ struct OpenClawOverlayView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header
+            // Header: same layout and buttons as Read Aloud
             HStack(spacing: 8) {
                 Image(systemName: "waveform")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.secondary)
+                    .frame(width: 20, height: 20)
                 Text("OpenClaw")
                     .font(.system(size: 13, weight: .semibold))
 
@@ -210,21 +247,45 @@ struct OpenClawOverlayView: View {
                         .font(.system(size: 10))
                 }
 
-                Button(action: {
+                if viewModel.isTTSPlaying {
+                    headerButton(viewModel.isPaused ? "play.fill" : "pause.fill",
+                                 help: viewModel.isPaused ? "Resume speaking" : "Pause speaking") {
+                        viewModel.onPlayPause?()
+                    }
+                }
+
+                if viewModel.readsAloud && (viewModel.state == .streaming || viewModel.state == .complete) {
+                    headerButton(viewModel.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                 color: viewModel.isMuted ? .orange : .secondary,
+                                 help: viewModel.isMuted ? "Unmute spoken audio" : "Mute spoken audio (text continues)") {
+                        viewModel.isMuted.toggle()
+                        viewModel.onMuteToggled?(viewModel.isMuted)
+                    }
+                }
+
+                if viewModel.state == .streaming || viewModel.state == .complete {
+                    headerButton(viewModel.showCopied ? "checkmark" : "doc.on.doc",
+                                 color: viewModel.showCopied ? .green : .secondary,
+                                 help: "Copy the full answer") {
+                        viewModel.copyResponse()
+                    }
+                    headerButton("arrow.down.doc",
+                                 color: viewModel.state == .complete ? .secondary : .secondary.opacity(0.3),
+                                 help: "Export question and answer as Markdown") {
+                        viewModel.onExportMarkdown?()
+                    }
+                    .disabled(viewModel.state != .complete)
+                }
+
+                headerButton("xmark.circle.fill", size: 14, help: "Stop and close") {
                     viewModel.onCancel?()
                     viewModel.dismiss()
-                }) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 20, height: 20)
-                        .background(.secondary.opacity(0.12))
-                        .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 10)
+
+            Divider()
 
             // Content
             Group {
@@ -262,39 +323,61 @@ struct OpenClawOverlayView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Processing...")
+                        Text(viewModel.stage + "…")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .animation(.easeInOut(duration: 0.2), value: viewModel.stage)
+                        Spacer(minLength: 4)
+                        if viewModel.elapsedSeconds >= 2 {
+                            Text(viewModel.formattedElapsedTime)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundColor(.secondary.opacity(0.7))
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 12)
 
                 case .streaming, .complete:
-                    ZStack(alignment: .topTrailing) {
+                    VStack(spacing: 0) {
                         ScrollViewReader { proxy in
                             ScrollView {
-                                Text(viewModel.responseText)
-                                    .font(.system(size: 13))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                                    .padding(.trailing, 28)
-                                    .id("responseBottom")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Array(viewModel.sentences.enumerated()), id: \.offset) { index, sentence in
+                                        sentenceRow(index: index, text: sentence)
+                                    }
+                                    if viewModel.hasUnspokenCode {
+                                        Text("Code isn't read aloud. Copy copies the full answer.")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                            .padding(.top, 6)
+                                    }
+                                    Color.clear.frame(height: 1).id("responseBottom")
+                                }
+                                .padding(12)
+                            }
+                            .onChange(of: viewModel.spokenIndex) { index in
+                                guard let index else { return }
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo("oc-\(index)", anchor: .center)
+                                }
                             }
                             .onChange(of: viewModel.responseText) { _ in
+                                // With speech, the view moves with the voice instead.
+                                guard !viewModel.readsAloud else { return }
                                 withAnimation {
                                     proxy.scrollTo("responseBottom", anchor: .bottom)
                                 }
                             }
                         }
 
-                        Button(action: { viewModel.copyResponse() }) {
-                            Image(systemName: viewModel.showCopied ? "checkmark" : "doc.on.doc")
-                                .foregroundColor(viewModel.showCopied ? .green : .secondary)
-                                .font(.system(size: 11))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(8)
+                        Divider()
+                        Text("Double-tap Left Option to ask a follow-up")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary.opacity(0.7))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
                     }
 
                 case .error:
@@ -311,7 +394,7 @@ struct OpenClawOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 400, height: dynamicHeight)
+        .frame(width: 380, height: dynamicHeight)
         .glassBackground()
         .onTapGesture {
             viewModel.pin()
@@ -325,12 +408,48 @@ struct OpenClawOverlayView: View {
         }
     }
 
+    private func headerButton(_ symbol: String, color: Color = .secondary, size: CGFloat = 13,
+                              help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .foregroundColor(color)
+                .font(.system(size: size))
+                .frame(width: 28, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    /// Same look as Read Aloud: the sentence being read is highlighted, read ones fade.
+    private func sentenceRow(index: Int, text: String) -> some View {
+        let spoken = viewModel.spokenIndex
+        let isActive = index == spoken
+        let isPast = spoken.map { index < $0 } ?? false
+        let color: Color = spoken == nil ? .primary : (isActive ? .primary : (isPast ? .secondary.opacity(0.45) : .primary.opacity(0.7)))
+        return Text(text)
+            .font(.system(size: 12))
+            .foregroundColor(color)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 2)
+            .padding(.horizontal, 4)
+            .background(isActive ? Color.accentColor.opacity(0.1) : Color.clear)
+            .cornerRadius(4)
+            .id("oc-\(index)")
+    }
+
     private var dynamicHeight: CGFloat {
         switch viewModel.state {
         case .hidden: return 0
         case .connecting, .listening, .processing: return 100
         case .error: return 120
-        case .streaming, .complete: return min(400, max(120, CGFloat(viewModel.responseText.count / 2) + 80))
+        // From the rows, not the raw text: rows already read aloud stay fixed, so the overlay
+        // can only grow during an answer.
+        case .streaming, .complete:
+            let characters = viewModel.sentences.reduce(0) { $0 + $1.count }
+            return min(330, max(140, CGFloat(characters / 2) + 100))
         }
     }
 
@@ -363,6 +482,9 @@ class OpenClawOverlayWindow {
         viewModel.onCancel = { [weak self] in
             self?.onCancel?()
         }
+        viewModel.onExportMarkdown = { [weak self] in
+            self?.exportMarkdown()
+        }
     }
 
     func show(state: OpenClawOverlayState) {
@@ -375,17 +497,29 @@ class OpenClawOverlayWindow {
         }
     }
 
-    func updateResponse(_ text: String) {
+    func updateResponse(_ text: String, sentences: [String]) {
         DispatchQueue.main.async { [self] in
-            viewModel.updateResponse(text)
+            viewModel.updateResponse(text, sentences: sentences)
             ensurePanel()
             panel?.orderFront(nil)
         }
     }
 
-    func complete() {
+    func complete(question: String) {
         DispatchQueue.main.async { [self] in
-            viewModel.complete()
+            viewModel.complete(question: question)
+        }
+    }
+
+    private func exportMarkdown() {
+        let md = "# OpenClaw\n\n**Question:** \(viewModel.question)\n\n\(viewModel.responseText)\n"
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.init(filenameExtension: "md")!]
+        savePanel.nameFieldStringValue = "OpenClaw.md"
+        savePanel.level = .floating + 1
+        savePanel.begin { response in
+            guard response == .OK, let url = savePanel.url else { return }
+            try? md.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 
@@ -406,6 +540,18 @@ class OpenClawOverlayWindow {
     func ttsFinished() {
         DispatchQueue.main.async { [self] in
             viewModel.ttsFinished()
+        }
+    }
+
+    func setStage(_ stage: String) {
+        DispatchQueue.main.async { [self] in
+            viewModel.stage = stage
+        }
+    }
+
+    func speaking(sentenceIndex: Int) {
+        DispatchQueue.main.async { [self] in
+            viewModel.spokenIndex = sentenceIndex
         }
     }
 

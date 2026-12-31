@@ -15,6 +15,12 @@ public struct OpenClawResponseFilter {
     }
 
     /// Filter response text for TTS: applies all display filters plus markdown stripping.
+    /// The sentences OpenClaw reads aloud, in order. The overlay shows exactly these, so the
+    /// sentence being spoken can be highlighted by its index.
+    public static func spokenSentences(_ filteredText: String) -> [String] {
+        SmartSentenceSplitter.splitIntoSentences(filterForTTS(filteredText))
+    }
+
     public static func filterForTTS(_ text: String) -> String {
         var result = filter(text)
         result = stripMarkdownForSpeech(result)

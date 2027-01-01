@@ -822,6 +822,49 @@ curl https://podcastd.internal.yourdomain.com/audio/<filename> -o test.wav
 | podcastd URL | `wss://podcastd.internal.yourdomain.com` |
 | Audio base URL | `https://podcastd.internal.yourdomain.com` |
 
+Audio base URL must not end with a slash. Ports 8765 (WebSocket) and 8766 (HTTP) are unencrypted:
+`wss://` and `https://` don't work with them.
+
+### Access over Tailscale
+
+Tailscale can provide the address and a trusted certificate, so no own domain, `/etc/hosts` entry or
+self-signed certificate is needed. Only devices in your tailnet can connect this way.
+
+Needs Tailscale on the server and the Mac, with MagicDNS and HTTPS certificates enabled in the
+[admin console](https://login.tailscale.com/admin/dns). The server's full name then appears in the
+public certificate transparency log.
+
+On the server, with podcastd running:
+
+```bash
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8765
+sudo tailscale serve --bg --https=8443 --set-path=/audio http://127.0.0.1:8766/audio
+sudo tailscale serve --bg --https=8443 --set-path=/voice-samples http://127.0.0.1:8766/voice-samples
+sudo tailscale serve --bg --https=8443 --set-path=/health http://127.0.0.1:8766/health
+tailscale serve status
+```
+
+Port 8443 is used because Traefik already has 443. The configuration survives reboots, and Tailscale
+renews the certificate itself.
+
+On the Mac (the first request can take a few seconds while the certificate is issued):
+
+```bash
+curl https://<server>.<tailnet>.ts.net:8443/health
+# → {"status": "ok", "sessions": 0}
+```
+
+| Setting | Value |
+|---------|-------|
+| podcastd URL | `wss://<server>.<tailnet>.ts.net:8443` |
+| Audio base URL | `https://<server>.<tailnet>.ts.net:8443` |
+
+To remove it, run `sudo tailscale serve --https=8443 off`, and the same with each `--set-path`.
+Don't use `tailscale serve reset`: it also removes what other services on the machine have set up.
+
+podcastd has no login, and Docker publishes 8765 and 8766 on every network interface, so the local
+network can reach it too.
+
 ---
 
 ## Appendix: requirements.txt

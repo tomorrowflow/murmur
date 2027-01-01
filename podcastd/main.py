@@ -10,7 +10,7 @@ import websockets
 
 from aiohttp import web
 
-from audio_generator import cancel_session_prompts, generate_audio, interrupt_comfyui, resolve_preset
+from audio_generator import cancel_session_prompts, first_chunk_words, generate_audio, interrupt_comfyui, resolve_preset
 from chunk_manager import split_into_chunks
 from config import cfg
 from ingest import ingest_email, ingest_pdf, ingest_url
@@ -358,7 +358,7 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         )
         session.title = title
         session.original_script = script
-        session.chunks = split_into_chunks(script)
+        session.chunks = split_into_chunks(script, first_words=first_chunk_words(chunk_model))
         session.state = SessionState.GENERATING
 
         # Generate first chunk audio (serialised via GPU lock)

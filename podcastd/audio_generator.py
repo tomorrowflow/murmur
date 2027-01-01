@@ -33,16 +33,24 @@ DEFAULT_PRESET = "large-q4"
 
 
 # Rough generation speed: seconds per character of input text, by model.
-# Calibrated from observed generation times on RTX 3090 (diffusion_steps=20).
-# 1.5B measured at ~0.035 s/char; Q4/Q8/Large bumped ~25% after field
-# observation that the original numbers ran short on Q8 in practice.
+# Measured 2027-01-01 on an RTX 3090 with a 217-word part at diffusion_steps=10,
+# model already loaded. VibeVoice-Large was not re-measured (20-step value).
 _MODEL_SECS_PER_CHAR: dict[str, float] = {
     "VibeVoice-Large": 0.138,        # ~7 chars/s, slowest
-    "VibeVoice-Large-Q8": 0.0875,    # ~11 chars/s
-    "VibeVoice7b-low-vram": 0.0625,  # ~16 chars/s
-    "VibeVoice-1.5B": 0.035,         # ~29 chars/s, fastest
+    "VibeVoice-Large-Q8": 0.095,     # ~10 chars/s, 1.5 s per second of audio
+    "VibeVoice7b-low-vram": 0.039,   # ~26 chars/s, 0.64 s per second of audio
+    "VibeVoice-1.5B": 0.0275,        # ~36 chars/s, 0.45 s per second of audio
 }
 _OVERHEAD_SECS = 5.0
+
+# Models that generate faster than the audio plays. Only these can start with a
+# short first part; the others would just stop more often.
+_FASTER_THAN_SPEECH = {"VibeVoice7b-low-vram", "VibeVoice-1.5B"}
+
+
+def first_chunk_words(model: str) -> int | None:
+    """Size of the short first part for this model, or None for full-size parts."""
+    return (cfg.FIRST_CHUNK_WORDS or None) if model in _FASTER_THAN_SPEECH else None
 
 
 def estimate_generation_time(text: str, model: str) -> float:
@@ -248,7 +256,7 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
                     "attention_type": "auto",
                     "quantize_llm": quantize_llm,
                     "free_memory_after_generate": False,
-                    "diffusion_steps": 20,
+                    "diffusion_steps": cfg.DIFFUSION_STEPS,
                     "seed": seed,
                     "cfg_scale": 1.3,
                     "use_sampling": False,

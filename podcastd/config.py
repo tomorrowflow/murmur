@@ -37,6 +37,9 @@ class Config:
     # VibeVoice models
     CHUNK_MODEL: str = os.getenv("CHUNK_MODEL", "VibeVoice-Large-Q8")
     INTERRUPT_MODEL: str = os.getenv("INTERRUPT_MODEL", "VibeVoice7b-low-vram")
+    # Denoising steps per audio frame. Microsoft's default is 10; the ComfyUI
+    # node defaults to 20, which is slower.
+    DIFFUSION_STEPS: int = int(os.getenv("DIFFUSION_STEPS", "10"))
 
     # LLM
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "ollama")
@@ -51,6 +54,9 @@ class Config:
 
     # Tuning
     CHUNK_TARGET_WORDS: int = int(os.getenv("CHUNK_TARGET_WORDS", "210"))
+    # The first part is short so playback starts early; later parts grow to
+    # CHUNK_TARGET_WORDS. 0 makes every part full size.
+    FIRST_CHUNK_WORDS: int = int(os.getenv("FIRST_CHUNK_WORDS", "40"))
     INTERRUPT_MAX_TURNS: int = int(os.getenv("INTERRUPT_MAX_TURNS", "6"))
 
 

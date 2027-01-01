@@ -45,6 +45,10 @@ struct ClaudeSettingsView: View {
                 hook: .approvals, title: "Tool approval hook",
                 detail: "Lets Murmur answer Claude Code's permission prompts (see Tools below).",
                 state: hooks.approvals, enabled: true)
+            ClaudeHookRow(
+                hook: .dictionary, title: "Dictionary hook",
+                detail: "Learns misheard words from the prompts you dictate and Claude's answers; they appear in Settings → Dictionary → Suggestions.",
+                state: hooks.dictionary, enabled: true)
             if let error = hooks.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))

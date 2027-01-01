@@ -10,12 +10,15 @@ public struct DictionaryEntry: Codable, Identifiable, Equatable, Sendable {
     public var spoken: String
     /// What gets pasted instead.
     public var written: String
+    /// What the word is (a company, a colleague), kept for the CSV shared with whishper-reloaded.
+    public var context: String?
 
-    public init(id: UUID = UUID(), kind: Kind, spoken: String, written: String) {
+    public init(id: UUID = UUID(), kind: Kind, spoken: String, written: String, context: String? = nil) {
         self.id = id
         self.kind = kind
         self.spoken = spoken
         self.written = written
+        self.context = context
     }
 }
 

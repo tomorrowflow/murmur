@@ -1,14 +1,21 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import SharedModels
 
 /// Settings → Dictionary: words Murmur should spell your way, snippets, and learned suggestions.
 struct DictionarySettingsView: View {
     @ObservedObject private var store = PersonalDictionaryStore.shared
+    @ObservedObject private var learner = DictionaryLearner.shared
+    @AppStorage(DictionaryLearner.providerKey) private var learningProvider = DictionaryLearner.provider.rawValue
+    @State private var tidyProposal: [DictionaryEntry]?
+    @State private var tidying = false
     @AppStorage(CorrectionWatcher.enabledKey) private var learn = true
     @State private var newSpoken = ""
     @State private var newWritten = ""
     @State private var newCue = ""
     @State private var newSnippet = ""
+    @State private var transferMessage: String?
 
     var body: some View {
         Form {
@@ -19,16 +26,26 @@ struct DictionarySettingsView: View {
                             Text(s.from).strikethrough().foregroundColor(.secondary)
                             Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
                             Text(s.to).fontWeight(.medium)
-                            if let app = s.appName { Text("in \(app)").font(.caption).foregroundColor(.secondary) }
+                            if let origin = s.source ?? s.appName.map({ "in \($0)" }) {
+                                Text(origin).font(.caption).foregroundColor(.secondary)
+                            }
                             Spacer()
                             Button("Add") { store.accept(s) }
                             Button("Dismiss") { store.dismiss(s) }
                         }
+                        .help(s.context ?? "")
+                    }
+                    if store.suggestions.count > 1 {
+                        HStack {
+                            Spacer()
+                            Button("Add All") { store.acceptAll(store.suggestions) }
+                            Button("Dismiss All") { store.dismissAll(store.suggestions) }
+                        }
                     }
                 } header: {
-                    Text("Suggestions")
+                    Text("Suggestions (\(store.suggestions.count))")
                 } footer: {
-                    Text("Corrections you made after Murmur pasted. Adding one replaces the left spelling with the right one in future dictations, wherever it appears.")
+                    Text("Misheard words Murmur learned, and corrections you made after it pasted. Adding one replaces the left spelling with the right one in future dictations, wherever it appears.")
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
@@ -43,6 +60,9 @@ struct DictionarySettingsView: View {
                             Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
                         }
                         Text(entry.written)
+                        if let context = entry.context, !context.isEmpty {
+                            Text(context).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        }
                     }
                 }
                 HStack {
@@ -56,10 +76,23 @@ struct DictionarySettingsView: View {
                     .disabled(newWritten.trimmed.isEmpty)
                 }
                 .labelsHidden()
+                HStack {
+                    Button("Import…", action: importCSV)
+                    Button("Export…", action: exportCSV)
+                        .disabled(words.isEmpty)
+                    Button("Tidy Up…", action: tidyUp)
+                        .disabled(words.count < 2 || tidying)
+                        .help("Let the LLM merge words that mean the same term")
+                    if tidying { ProgressView().controlSize(.small) }
+                    if let transferMessage {
+                        Text(transferMessage).font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
             } header: {
                 Text("Words")
             } footer: {
-                Text("Whole words or phrases, in any capitals. Leave \u{201C}Heard as\u{201D} empty to only tell the LLM cleanup the spelling. To add a word from any app, select it and choose Services → Add to Murmur Dictionary from the right-click menu.")
+                Text("Whole words or phrases, in any capitals. Leave \u{201C}Heard as\u{201D} empty to only tell the LLM cleanup the spelling. To add a word from any app, select it and choose Services → Add to Murmur Dictionary from the right-click menu. Import and Export use the same CSV file as the whishper-reloaded dictionary (Term, Sounds like, Context); snippets are not included.")
                     .font(.caption).foregroundColor(.secondary)
             }
 
@@ -97,6 +130,8 @@ struct DictionarySettingsView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
 
+            learnSection
+
             ParakeetBoostSection()
 
             Section {
@@ -107,8 +142,123 @@ struct DictionarySettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .alert("Tidy up the words?", isPresented: Binding(get: { tidyProposal != nil }, set: { if !$0 { tidyProposal = nil } })) {
+            Button("Replace Words") {
+                if let proposal = tidyProposal { store.replaceWords(with: proposal) }
+                transferMessage = "Words tidied up; the previous dictionary was saved next to dictionary.json."
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let proposal = tidyProposal {
+                Text("\(Set(words.map { DictionaryCSV.key($0.written) }).count) terms become \(Set(proposal.map { DictionaryCSV.key($0.written) }).count), with \(proposal.filter { !$0.spoken.isEmpty }.count) misheard spellings (now \(words.filter { !$0.spoken.isEmpty }.count)). A copy of the current dictionary is kept.")
+            }
+        }
         .onAppear(perform: takePending)
         .onChange(of: store.pendingWritten) { takePending() }
+    }
+
+    private func exportCSV() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "dictionary.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let terms = DictionaryCSV.terms(from: store.entries)
+        do {
+            try DictionaryCSV.write(terms).write(to: url, options: .atomic)
+            transferMessage = "Exported \(terms.count) words."
+        } catch {
+            transferMessage = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func importCSV() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            guard data.count <= 1_048_576 else {
+                transferMessage = "That file is larger than 1 MB."
+                return
+            }
+            let (entries, summary) = DictionaryCSV.merge(try DictionaryCSV.read(data), into: store.entries)
+            store.entries = entries
+            var message = "Added \(summary.added), updated \(summary.updated)."
+            if !summary.skipped.isEmpty {
+                message += " Skipped \(summary.skipped.count) spelling(s) that belong to another word: \(summary.skipped.prefix(3).joined(separator: ", "))."
+            }
+            transferMessage = message
+        } catch DictionaryCSV.ReadError.notUTF8 {
+            transferMessage = "The file is not UTF-8 text."
+        } catch DictionaryCSV.ReadError.noTermColumn {
+            transferMessage = "The file needs a \u{201C}Term\u{201D} column."
+        } catch {
+            transferMessage = "Import failed: \(error.localizedDescription)"
+        }
+    }
+
+    private var learnSection: some View {
+        Section {
+            Picker("Learn with", selection: $learningProvider) {
+                Text("Claude (Anthropic API)").tag(LLMProvider.claude.rawValue)
+                Text("LLM server").tag(LLMProvider.server.rawValue)
+            }
+            HStack {
+                Button("Learn from History") { learner.learnFromHistory() }
+                Button("Learn from Files…", action: learnFromFiles)
+                Spacer()
+            }
+            .disabled(isLearning)
+            if learner.queuedCount > 0 {
+                HStack {
+                    Text("\(learner.queuedCount) Claude Code messages waiting").foregroundColor(.secondary)
+                    Spacer()
+                    Button("Learn Now") { learner.learnFromQueue() }.disabled(isLearning)
+                }
+            }
+            switch learner.status {
+            case .idle: EmptyView()
+            case .running(let done, let total):
+                ProgressView(value: Double(done), total: Double(total)) {
+                    Text("Learning… \(done) of \(total) requests").font(.caption)
+                }
+            case .finished(let message):
+                Text(message).font(.caption).foregroundColor(.secondary)
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Learn misheard words")
+        } footer: {
+            Text("An LLM reads what you dictated and Claude's replies, finds the words speech recognition got wrong, and puts them in Suggestions. Files come from scripts/collect-dictations.py or History → Export for Dictionary on another Mac. With the Claude Code dictionary hook (Settings → Claude Code), prompts you dictate are learned from as you work. Claude uses the API key in Settings → Accounts.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    private var isLearning: Bool {
+        if case .running = learner.status { return true }
+        return false
+    }
+
+    private func learnFromFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [UTType(filenameExtension: "jsonl") ?? .plainText, .json, .plainText]
+        guard panel.runModal() == .OK else { return }
+        learner.learn(fromFiles: panel.urls)
+    }
+
+    private func tidyUp() {
+        tidying = true
+        Task {
+            do {
+                tidyProposal = try await learner.tidyProposal()
+            } catch {
+                transferMessage = "Tidy up failed: \(error.localizedDescription)"
+            }
+            tidying = false
+        }
     }
 
     /// Text sent from the Services menu becomes the new word's "Write as".

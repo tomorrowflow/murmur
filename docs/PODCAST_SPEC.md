@@ -140,7 +140,7 @@ All messages are JSON with a `type` field.
 
 | Type | Payload | Purpose |
 |------|---------|---------|
-| `INGEST` | `{content_type, content, subject?, web_search?, model?, target_length?}` | Start new session |
+| `INGEST` | `{content_type, content, subject?, web_search?, model?, target_length?, stream_audio?}` | Start new session |
 | `NEXT_CHUNK` | `{session_id}` | Request next audio chunk |
 | `INTERRUPT` | `{session_id, question}` | User interrupted with voice question |
 | `STOP` | `{session_id}` | End session, clean up audio files |
@@ -245,6 +245,30 @@ The client uses `speaker` and `text` fields to render the overlay transcript. Mi
 - `LLM_ERROR` — script generation failed
 - `AUDIO_ERROR` — ComfyUI/VibeVoice failed
 - `SESSION_NOT_FOUND` — invalid session_id
+
+### 3.2.2 Streamed audio
+
+A client that sends `"stream_audio": true` in `INGEST` gets each part's audio while it is
+being generated. Without the flag, or when ComfyUI lacks the node in
+`comfyui/murmur-vibevoice-stream/`, none of these messages are sent and only `CHUNK_READY` /
+`INTERRUPT_READY` arrive, so a client must always support those.
+
+| Type | Payload | Purpose |
+|------|---------|---------|
+| `AUDIO_START` | `{session_id, chunk_index, sample_rate, transcript}` | A part's first audio is about to follow |
+| `AUDIO_DATA` | `{session_id, chunk_index, seq, pcm}` | About 0.5 s of audio |
+| `AUDIO_END` | `{session_id, chunk_index}` | All audio of this part was sent |
+
+- `pcm` is base64 of mono int16 little-endian samples at `sample_rate` (24000). `seq` counts up
+  from 0 within a part.
+- `chunk_index` is `null` for the answer to an interrupt.
+- `CHUNK_READY` / `INTERRUPT_READY` with the finished MP3 follow about 0.5 s after `AUDIO_END`. The
+  MP3 holds the same audio.
+- With the flag, `SESSION_CREATED` comes before the first audio instead of after it.
+- A new `AUDIO_START` for a `chunk_index` replaces whatever arrived for it before: after
+  `RESUME_SESSION` or `STREAM_CHUNKS` an unfinished part is generated again from its beginning.
+- Parts already generated are sent as `CHUNK_READY` only.
+- A part cut off by `INTERRUPT` gets neither `AUDIO_END` nor `CHUNK_READY`.
 
 ### 3.3 Session State Machine
 

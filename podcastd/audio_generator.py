@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import websockets
 
+from audio_stream import AudioCallback
 from config import cfg
 
 # Type alias for progress callbacks: (elapsed_seconds, estimated_total_seconds)
@@ -98,12 +99,14 @@ async def generate_audio(
     quantize_llm: str | None = None,
     on_progress: ProgressCallback = None,
     host_a_name: str | None = None,
+    on_audio: AudioCallback = None,
 ) -> str:
     """Generate audio for a script chunk via ComfyUI VibeVoice.
 
     Returns the output filename (available at ComfyUI's output dir).
     model/quantize_llm can be passed directly or resolved from a preset.
     on_progress(elapsed, estimated_total) is called periodically during generation.
+    on_audio gets the audio while it is generated, if ComfyUI has the streaming node.
     Cancelling the calling task also takes the prompt out of ComfyUI.
     """
     seed = seed or cfg.VOICE_SEED_A
@@ -112,10 +115,13 @@ async def generate_audio(
     text = format_for_vibevoice(chunk, host_a_name=host_a_name)
     estimated_secs = estimate_generation_time(text, model)
 
-    workflow = _build_workflow(text, seed, model, quantize_llm)
+    workflow = _build_workflow(text, seed, model, quantize_llm, node=await _speech_node())
 
+    # ComfyUI sends the prompt's messages only to this client. One id per prompt:
+    # ComfyUI drops the newer of two sockets that share an id when the older closes.
+    client_id = f"podcastd-{uuid.uuid4().hex}"
     # Connect WS BEFORE posting workflow to avoid missing completion events
-    ws_url = cfg.COMFYUI_BASE_URL.replace("http://", "ws://").replace("https://", "wss://") + "/ws?clientId=podcastd"
+    ws_url = cfg.COMFYUI_BASE_URL.replace("http://", "ws://").replace("https://", "wss://") + f"/ws?clientId={client_id}"
     try:
         ws = await websockets.connect(ws_url, open_timeout=10)
     except Exception as e:
@@ -126,8 +132,10 @@ async def generate_audio(
     prompt_id = str(uuid.uuid4())
     finished = False
     try:
-        await _post_workflow(workflow, prompt_id)
-        filename = await _wait_for_completion(prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs)
+        await _post_workflow(workflow, prompt_id, client_id)
+        filename = await _wait_for_completion(
+            prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs, on_audio=on_audio,
+        )
         finished = True
     finally:
         if not finished:
@@ -205,13 +213,37 @@ async def _convert_to_mp3(wav_filename: str, bitrate: str = "128k") -> str:
         return wav_filename
 
 
-def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full precision") -> dict:
+STREAMING_NODE = "MurmurVibeVoiceStream"  # comfyui/murmur-vibevoice-stream in this repo
+PLAIN_NODE = "VibeVoiceMultipleSpeakersNode"
+_streaming_node_seen = False
+
+
+async def _speech_node() -> str:
+    """The streaming node if ComfyUI has it, else Enemyx's plain one.
+
+    Never both at once: each holds its own copy of the model on the GPU."""
+    global _streaming_node_seen
+    if not _streaming_node_seen:
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(f"{cfg.COMFYUI_BASE_URL}/object_info/{STREAMING_NODE}")
+            _streaming_node_seen = resp.status_code == 200 and STREAMING_NODE in resp.json()
+        except Exception as e:
+            log.warning("Could not ask ComfyUI for the streaming node (%s)", e)
+        if not _streaming_node_seen:
+            log.info("ComfyUI has no %s node: audio won't be streamed", STREAMING_NODE)
+    return STREAMING_NODE if _streaming_node_seen else PLAIN_NODE
+
+
+def _build_workflow(
+    text: str, seed: int, model: str, quantize_llm: str = "full precision", node: str = PLAIN_NODE,
+) -> dict:
     """Build the ComfyUI API workflow payload.
 
     Nodes:
       3 → LoadAudio (speaker 1 voice reference)
       4 → LoadAudio (speaker 2 voice reference)
-      1 → VibeVoiceMultipleSpeakersNode (voice-cloned from reference samples)
+      1 → `node` (voice-cloned from reference samples)
       2 → SaveAudio
     """
     ref1, ref2 = get_voice_refs()
@@ -231,7 +263,7 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
                 },
             },
             "1": {
-                "class_type": "VibeVoiceMultipleSpeakersNode",
+                "class_type": node,
                 "inputs": {
                     "text": text,
                     "model": model,
@@ -257,11 +289,11 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
     }
 
 
-async def _post_workflow(workflow: dict, prompt_id: str) -> None:
+async def _post_workflow(workflow: dict, prompt_id: str, client_id: str) -> None:
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             f"{cfg.COMFYUI_BASE_URL}/prompt",
-            json={**workflow, "prompt_id": prompt_id},
+            json={**workflow, "prompt_id": prompt_id, "client_id": client_id},
         )
         if resp.status_code != 200:
             log.error("ComfyUI rejected workflow: %s", resp.text)
@@ -276,6 +308,7 @@ async def _wait_for_completion(
     timeout: float = 300,
     on_progress: ProgressCallback = None,
     estimated_secs: float = 30,
+    on_audio: AudioCallback = None,
 ) -> str:
     """Monitor ComfyUI via WebSocket for real-time progress. Returns output filename.
 
@@ -283,7 +316,7 @@ async def _wait_for_completion(
     """
     if ws:
         try:
-            return await _ws_wait_for_completion(prompt_id, ws, timeout, on_progress, estimated_secs)
+            return await _ws_wait_for_completion(prompt_id, ws, timeout, on_progress, estimated_secs, on_audio)
         except ComfyJobFailed:
             raise
         except Exception as ws_err:
@@ -297,6 +330,7 @@ async def _ws_wait_for_completion(
     timeout: float,
     on_progress: ProgressCallback,
     estimated_secs: float = 30,
+    on_audio: AudioCallback = None,
 ) -> str:
     """Listen on pre-connected ComfyUI WebSocket for progress and completion events.
 
@@ -323,19 +357,9 @@ async def _ws_wait_for_completion(
             if data.get("prompt_id") != prompt_id:
                 continue
 
-            if msg_type == "progress_state":
-                nodes = data.get("nodes", {})
-                all_finished = nodes and all(
-                    n.get("state") == "finished" for n in nodes.values()
-                )
-                if all_finished:
-                    log.info("All nodes finished for prompt %s", prompt_id)
-                    try:
-                        result.append(await _fetch_output(prompt_id))
-                    except Exception as e:
-                        error.append(e)
-                    done.set()
-                    return
+            if msg_type == "murmur.vibevoice.audio":
+                if on_audio:
+                    await on_audio(data)
 
             elif msg_type == "progress":
                 # Legacy ComfyUI progress with step/max
@@ -343,9 +367,8 @@ async def _ws_wait_for_completion(
                 if on_progress:
                     on_progress(elapsed, estimated_secs)
 
-            elif msg_type in ("executed", "executing") and (
-                msg_type == "executed" or data.get("node") is None
-            ):
+            elif msg_type == "executing" and data.get("node") is None:
+                # Sent once per prompt, after its history entry is written.
                 try:
                     result.append(await _fetch_output(prompt_id))
                 except Exception as e:

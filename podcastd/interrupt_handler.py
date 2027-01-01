@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from audio_generator import ProgressCallback, generate_audio, resolve_preset
+from audio_stream import AudioCallback
 from chunk_manager import split_into_chunks
 from script_generator import sanitize_dialogue
 from config import cfg
@@ -22,10 +24,12 @@ async def handle_interrupt(
     question: str,
     on_progress: ProgressCallback = None,
     on_llm_progress: LLMProgressCallback = None,
+    audio_relay: Callable[[list[dict]], AudioCallback] | None = None,
 ) -> tuple[str, list[dict]]:
     """Process a user interrupt.
 
     Returns (audio_filename, interrupt_response_lines).
+    audio_relay(lines) gives the callback that streams the answer's audio.
     Also mutates session: splices revised script into remaining chunks.
     """
     session.state = SessionState.INTERRUPTED
@@ -78,6 +82,7 @@ async def handle_interrupt(
         quantize_llm=interrupt_quantize,
         on_progress=on_progress,
         host_a_name=getattr(session, "host_a_name", None),
+        on_audio=audio_relay(interrupt_lines) if audio_relay else None,
     )
 
     # Splice revised script into remaining chunks.

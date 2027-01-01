@@ -94,6 +94,8 @@ Interactive podcast feature. Full spec: `docs/PODCAST_SPEC.md`
   - Docker deployment via `podcastd/docker-compose.yml` (podcastd + traefik)
   - TTS via ComfyUI + VibeVoice node on 3090 GPU
   - LLM script generation with system prompts in `podcastd/prompts/`
+- **ComfyUI node**: `comfyui/murmur-vibevoice-stream/` — sends VibeVoice audio to podcastd while it is generated; copy the folder into ComfyUI's `custom_nodes` and restart ComfyUI
+- **Tests**: `python -m unittest discover tests` in `podcastd/` (needs its requirements installed)
 - **Frontend**: `Sources/PodcastManager.swift` + `Sources/PodcastOverlayWindow.swift`
 - **Protocol**: All WebSocket messages are JSON with a `type` field — see spec §3.2
 - Voice seeds are fixed after calibration — never randomise in production

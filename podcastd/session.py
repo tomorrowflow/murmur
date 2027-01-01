@@ -38,6 +38,7 @@ class PodcastSession:
 
     # Options (set per session from INGEST message)
     web_search_enabled: bool = False
+    stream_audio: bool = False  # client plays audio while it is generated
     model_preset: str = "large-q4"
     host_a_name: str = ""
     host_b_name: str = ""

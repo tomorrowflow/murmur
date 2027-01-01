@@ -8,8 +8,9 @@ from aiohttp import web
 class FakeComfyUI:
     """`script(prompt_id, send)` is the node's work; cancel it with /interrupt."""
 
-    def __init__(self, script):
+    def __init__(self, script, nodes=()):
         self.script = script
+        self.nodes = nodes
         self.sockets = {}
         self.history = {}
         self.posted = []
@@ -19,6 +20,7 @@ class FakeComfyUI:
     async def start(self):
         app = web.Application()
         app.router.add_get("/ws", self._ws)
+        app.router.add_get("/object_info/{node}", self._object_info)
         app.router.add_post("/prompt", self._prompt)
         app.router.add_post("/queue", self._queue)
         app.router.add_post("/interrupt", self._interrupt)
@@ -78,6 +80,10 @@ class FakeComfyUI:
             if body.get("prompt_id") in (None, pid):
                 task.cancel()
         return web.Response()
+
+    async def _object_info(self, request):
+        node = request.match_info["node"]
+        return web.json_response({node: {}} if node in self.nodes else {})
 
     async def _history(self, request):
         pid = request.match_info["id"]

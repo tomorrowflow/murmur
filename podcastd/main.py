@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+from functools import partial
 from pathlib import Path
 
 import websockets
@@ -17,6 +18,7 @@ from ingest import ingest_email, ingest_pdf, ingest_url
 from interrupt_handler import handle_interrupt
 from script_generator import _resolve_target_minutes, generate_script
 from session import PodcastSession, SessionState
+import audio_stream
 import progress
 
 logging.basicConfig(
@@ -163,6 +165,15 @@ async def _safe_send(websocket, data: dict) -> bool:
         return False
 
 
+def _audio_relay(websocket, session: PodcastSession, chunk_index: int | None, transcript: list[dict]):
+    """on_audio callback that streams one part to the client, or None if it didn't ask for that."""
+    if not session.stream_audio:
+        return None
+    return audio_stream.relay(
+        lambda data: _safe_send(websocket, data), session.session_id, chunk_index, transcript,
+    )
+
+
 # ---------- WebSocket Server ----------
 
 
@@ -305,6 +316,7 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
     content = msg.get("content", "")
     subject = msg.get("subject", "")
     session.web_search_enabled = msg.get("web_search", False)
+    session.stream_audio = msg.get("stream_audio", False)
     session.model_preset = msg.get("model", "large-q4")
     target_length = msg.get("target_length", "auto")
     host_a_name = msg.get("host_a_name") or cfg.HOST_A_NAME
@@ -360,6 +372,18 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         session.original_script = script
         session.chunks = split_into_chunks(script, first_words=first_chunk_words(chunk_model))
         session.state = SessionState.GENERATING
+
+        if session.stream_audio:
+            # The client needs the session before the first audio arrives. All
+            # parts run in the background, so it can already interrupt or stop.
+            await _safe_send(websocket, {
+                "type": "SESSION_CREATED",
+                "session_id": session.session_id,
+                "title": title,
+                "total_chunks": len(session.chunks),
+            })
+            _spawn_work(session.session_id, _stream_chunks(websocket, session, 0))
+            return session
 
         # Generate first chunk audio (serialised via GPU lock)
         await _safe_send(websocket, {
@@ -454,6 +478,7 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                         quantize_llm=chunk_quantize,
                         on_progress=progress_cb,
                         host_a_name=getattr(session, "host_a_name", None),
+                        on_audio=_audio_relay(websocket, session, idx, session.chunks[idx]),
                     )
                 session.chunk_audio_files[idx] = audio_file
 
@@ -600,6 +625,7 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
                 session, question,
                 on_progress=progress_cb,
                 on_llm_progress=llm_progress,
+                audio_relay=partial(_audio_relay, websocket, session, None) if session.stream_audio else None,
             )
 
         if session.session_id not in sessions:

@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import AVFoundation
 import MediaPlayer
+import SharedModels
 
 // MARK: - Protocol
 
@@ -9,7 +10,7 @@ protocol PodcastManagerDelegate: AnyObject {
     func podcastDidChangeState(_ state: PodcastState)
     func podcastDidUpdateTranscript(_ lines: [ScriptLine])
     func podcastDidUpdateTitle(_ title: String)
-    func podcastDidActivateLine(_ lineId: UUID)
+    func podcastDidActivateLine(_ lineId: UUID, sentence: Int)
     func podcastDidUpdateProgress(stage: String, percent: Int, message: String?)
     func podcastDidUpdateChunkProgress(current: Int, total: Int)
     func podcastDidUpdateCacheStatus(canExport: Bool, hasAny: Bool)
@@ -56,9 +57,29 @@ struct ScriptLine: Identifiable, Equatable {
     let speaker: String
     let text: String
     var isInterruptMarker: Bool = false
+    /// Seconds from the start of its part (PODCAST_SPEC §3.2.3); nil when it continues the turn before.
+    var start: TimeInterval?
+    let sentences: [String]
+
+    init(speaker: String, text: String, isInterruptMarker: Bool = false, start: TimeInterval? = nil) {
+        self.speaker = speaker
+        self.text = text
+        self.isInterruptMarker = isInterruptMarker
+        self.start = start
+        let sentences = SmartSentenceSplitter.splitIntoSentences(text)
+        self.sentences = sentences.isEmpty ? [text] : sentences
+    }
 
     static func interruptMarker(question: String) -> ScriptLine {
         ScriptLine(speaker: "", text: question, isInterruptMarker: true)
+    }
+
+    /// The `transcript` array of a server message.
+    static func lines(from json: Any?) -> [ScriptLine] {
+        (json as? [[String: Any]] ?? []).compactMap { dict in
+            guard let speaker = dict["speaker"] as? String, let text = dict["text"] as? String else { return nil }
+            return ScriptLine(speaker: speaker, text: text, start: (dict["start"] as? NSNumber)?.doubleValue)
+        }
     }
 }
 
@@ -123,7 +144,19 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         // with no player yet we are waiting on `currentChunkIndex` itself, so
         // the old form re-requested from chunk 1 and chunk 0 never arrived —
         // a permanent "Buffering" that re-requested every 25s forever.
-        let needed = nextChunkToPlay()
+        // A streamed part that ran dry waits on itself, not on the part after it.
+        let needed: Int
+        switch (streamingKey, streamPlayer?.isStalled) {
+        case (.chunk(let index)?, true?):
+            needed = index
+        case (.answer?, true?):
+            // The answer can't be requested again; keep waiting for the rest of it.
+            NSLog("Podcast: buffering watchdog — the streamed answer stopped arriving")
+            armBufferingWatchdog()
+            return
+        default:
+            needed = nextChunkToPlay()
+        }
         guard needed < totalChunks else { return }
         bufferingStallRetries += 1
         guard bufferingStallRetries <= Self.maxBufferingStallRetries else {
@@ -172,11 +205,51 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
     private var preInterruptActiveLineId: UUID?
     private(set) var isPaused = false
     private var pendingPlayData: (data: Data, chunkIndex: Int)?
-    private var lineAdvanceTimers: [Timer] = []
+    private var highlightTimer: Timer?
+    /// Silence in front of the audio in `player`, which the line start times don't count.
+    private var highlightSilence: TimeInterval = 0
+    /// False while replaying several parts at once: their start times count from their own part.
+    private var highlightUsesStarts = true
+    /// Line start times that arrived with a streamed part's audio, by line index.
+    private var lineStarts: [StreamedPartKey: [Int: TimeInterval]] = [:]
+    private var activeSentence = 0
+    /// Where playback stood when a question began, to cut the part there once the question is sent.
+    private var interruptCut: (chunk: Int, line: Int, position: TimeInterval)?
     private var currentChunkLines: [ScriptLine] = []
     private(set) var activeLineId: UUID?
     // Audio in playback order — preserves interleaved interrupt responses for export.
     private var audioSegments: [Data] = []
+
+    // Streamed audio (PODCAST_SPEC §3.2.2). A part lives here from AUDIO_START until its
+    // WAV is cached (at AUDIO_END) and it is no longer playing. At most one of `player`
+    // and `streamPlayer` is set; like a finished AVAudioPlayer, a finished stream player
+    // stays set until the next playback replaces it.
+    private enum StreamedPartKey: Hashable, CustomStringConvertible {
+        case chunk(Int)
+        case answer
+
+        var description: String {
+            switch self {
+            case .chunk(let index): return "chunk \(index)"
+            case .answer: return "answer"
+            }
+        }
+    }
+    private var streamedParts: [StreamedPartKey: PodcastStreamedPart] = [:]
+    private var streamPlayer: PodcastStreamPlayer?
+    private var streamingKey: StreamedPartKey?
+    /// The current interrupt answer came as a stream, so INTERRUPT_READY must not play it again.
+    private var answerWasStreamed = false
+
+    /// Audio is coming out of either player.
+    private var isAudioPlaying: Bool {
+        player?.isPlaying == true || streamPlayer?.isPlaying == true
+    }
+
+    /// A part has been loaded for playback (it may have finished since).
+    private var hasLoadedPlayback: Bool {
+        player != nil || streamPlayer != nil
+    }
 
     // Reconnect bookkeeping
     private var reconnectAttempt: Int = 0
@@ -277,7 +350,8 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
                 "model": self.selectedModel,
                 "target_length": self.podcastLength,
                 "host_a_name": self.hostAName,
-                "host_b_name": self.hostBName
+                "host_b_name": self.hostBName,
+                "stream_audio": true
             ]
             if let subject = subject {
                 payload["subject"] = subject
@@ -348,29 +422,19 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
     func pausePlayback() {
         isPaused = true
         player?.pause()
-        cancelLineAdvanceTimers()
+        streamPlayer?.pause()
         updateNowPlaying(paused: true)
     }
 
     func resumePlayback() {
         isPaused = false
 
-        if let p = player, !p.isPlaying {
+        if let sp = streamPlayer, !sp.isFinished {
+            sp.resume()
+        } else if let p = player, !p.isPlaying {
             // Resume current chunk from where it was paused
             p.play()
             updateNowPlaying(paused: false)
-            // Re-schedule line advancement for the remaining time. Passing the
-            // player's position matters: without it the highlight restarted at
-            // line 1 and spread the whole chunk's lines over the time that was
-            // actually left, desyncing every pause.
-            let remaining = p.duration - p.currentTime
-            if remaining > 0 {
-                scheduleLineAdvancement(
-                    duration: p.duration,
-                    hasPrependedSilence: currentChunkHadPrependedSilence,
-                    startingAt: p.currentTime
-                )
-            }
         } else if let pending = pendingPlayData {
             // A chunk was queued while the previous chunk had finished during pause
             pendingPlayData = nil
@@ -382,16 +446,23 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             }
         } else if state == .buffering {
             // Maybe a chunk arrived while paused — try advancing now.
-            advanceAfterPlayback()
+            let needed = nextChunkToPlay()
+            if needed != currentChunkIndex + 1 {
+                if chunkAudioByIndex[needed] != nil {
+                    startPlayingChunk(needed)
+                } else {
+                    streamedPartDidGrow(.chunk(needed))
+                }
+            } else {
+                advanceAfterPlayback()
+            }
+        } else if state == .processingInterrupt {
+            streamedPartDidGrow(.answer)
         }
         updateNowPlaying(paused: false)
     }
 
     private var isReplaying = false
-
-    /// Whether the chunk currently loaded in `player` had silence prepended.
-    /// Needed to re-derive line timings correctly when resuming from a pause.
-    private var currentChunkHadPrependedSilence = false
 
     /// Replay the full podcast from the beginning using collected audio segments.
     func replayFromStart() {
@@ -406,7 +477,8 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         currentChunkLines = transcript.filter { !$0.isInterruptMarker }
         if let first = transcript.first {
             activeLineId = first.id
-            delegate?.podcastDidActivateLine(first.id)
+            activeSentence = 0
+            delegate?.podcastDidActivateLine(first.id, sentence: 0)
         }
 
         // Combine and play
@@ -424,6 +496,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             DispatchQueue.main.async {
                 do {
                     self.player?.stop()
+                    self.stopStreamPlayback()
                     // Prepend silence so audio device wakes up before speech
                     let playData = self.prependSilence(to: data) ?? data
                     if AudioDuckMode.current.pausesMediaDuringPlayback {
@@ -439,7 +512,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
                     // Schedule line advancement over full transcript
                     let allLines = self.transcript.filter { !$0.isInterruptMarker }
                     self.currentChunkLines = allLines
-                    self.scheduleLineAdvancement(duration: self.player?.duration ?? 0, hasPrependedSilence: true)
+                    self.followPlayback(silence: self.prependedSilenceDuration, usesStarts: false)
                 } catch {
                     NSLog("Podcast: replay failed: \(error)")
                 }
@@ -468,11 +541,12 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             delegate?.podcastDidUpdateTranscript(transcript)
             if let lineId = preInterruptActiveLineId {
                 activeLineId = lineId
-                delegate?.podcastDidActivateLine(lineId)
+                delegate?.podcastDidActivateLine(lineId, sentence: activeSentence)
             }
         }
         preInterruptTranscript = nil
         preInterruptActiveLineId = nil
+        interruptCut = nil
 
         state = .buffering
         // Resume eager streaming from the next chunk — server dropped its stream
@@ -483,10 +557,22 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
     /// Called when the user starts recording an interrupt (double-tap).
     /// Stops playback, freezes transcript, and discards stale prefetch.
     func beginInterrupt() {
+        // What the listener has heard: the turn being spoken, up to where playback stands.
+        interruptCut = nil
+        if !isPlayingInterruptResponse, streamingKey != .answer,
+           let (timeline, position) = currentTimeline(), let sentence = timeline.sentence(at: position) {
+            interruptCut = (currentChunkIndex, timeline.lastLineOfTurn(containing: sentence.line), max(0, position))
+        }
+        let lastHeardLineId = interruptCut.map { currentChunkLines[$0.line].id } ?? activeLineId
+
         // Stop (not pause) — we never resume this audio
         player?.stop()
         player = nil
-        cancelLineAdvanceTimers()
+        stopStreamPlayback()
+        streamedParts = [:]
+        lineStarts = [:]
+        answerWasStreamed = false
+        stopFollowingPlayback()
         downloadGeneration += 1  // invalidate any in-flight audio download
         chunkDownloadGeneration += 1  // invalidate eager-download tasks for stale chunks
         state = .listening
@@ -505,8 +591,8 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         preInterruptTranscript = transcript
         preInterruptActiveLineId = activeLineId
 
-        // Truncate transcript: keep up to the active line, drop the rest
-        if let currentActiveId = activeLineId,
+        // Truncate transcript: keep up to the turn being spoken, drop the rest
+        if let currentActiveId = lastHeardLineId,
            let activeIndex = transcript.firstIndex(where: { $0.id == currentActiveId }) {
             transcript = Array(transcript.prefix(through: activeIndex))
             delegate?.podcastDidUpdateTranscript(transcript)
@@ -532,16 +618,54 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         let userLine = ScriptLine(speaker: "You", text: question)
         transcript.append(userLine)
         delegate?.podcastDidUpdateTranscript(transcript)
-        delegate?.podcastDidActivateLine(userLine.id)
+        delegate?.podcastDidActivateLine(userLine.id, sentence: 0)
 
         state = .processingInterrupt
 
-        sendJSON([
+        var message: [String: Any] = [
             "type": "INTERRUPT",
             "session_id": sessionId,
             "question": question,
             "at_chunk_index": currentChunkIndex,
-        ])
+        ]
+        if let cut = interruptCut, cut.chunk == currentChunkIndex {
+            // The server repeats the rest of the part later, so replay and export stop where the listener did.
+            message["at_line"] = cut.line
+            cutCachedPart(cut)
+        }
+        interruptCut = nil
+        sendJSON(message)
+    }
+
+    private func cutCachedPart(_ cut: (chunk: Int, line: Int, position: TimeInterval)) {
+        if let lines = chunkTranscriptByIndex[cut.chunk], lines.indices.contains(cut.line) {
+            chunkTranscriptByIndex[cut.chunk] = Array(lines.prefix(through: cut.line))
+        }
+        guard let audio = chunkAudioByIndex[cut.chunk],
+              let shortened = Self.audio(audio, cutAt: cut.position) else { return }
+        chunkAudioByIndex[cut.chunk] = shortened
+        if let last = audioSegments.indices.last, audioSegments[last] == audio {
+            audioSegments[last] = shortened
+        }
+        NSLog("Podcast: cut chunk \(cut.chunk) at line \(cut.line), \(String(format: "%.1f", cut.position)) s")
+    }
+
+    /// The first `seconds` of an MP3 or WAV, as a WAV.
+    private static func audio(_ data: Data, cutAt seconds: TimeInterval) -> Data? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("murmur-podcast-cut-\(UUID().uuidString).\(fileExtension(of: data))")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard (try? data.write(to: url)) != nil, let file = try? AVAudioFile(forReading: url) else { return nil }
+        let rate = file.processingFormat.sampleRate
+        let frames = AVAudioFrameCount(min(file.length, AVAudioFramePosition(seconds * rate)))
+        guard frames > 0, frames < file.length,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
+              (try? file.read(into: buffer, frameCount: frames)) != nil,
+              let channel = buffer.floatChannelData?[0] else { return nil }
+        let samples = (0..<Int(buffer.frameLength)).map { Int16(max(-1, min(1, channel[$0])) * Float(Int16.max)) }
+        var part = PodcastStreamedPart(sampleRate: rate)
+        _ = part.append(seq: 0, pcm: samples)
+        return part.wavData()
     }
 
     // MARK: - WebSocket Connection
@@ -702,7 +826,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             // Restore UI state based on what's locally available.
             if isPaused {
                 updateNowPlaying(paused: true)
-            } else if player?.isPlaying == true {
+            } else if isAudioPlaying {
                 state = .playing
             } else if hasAllChunksCached {
                 state = .complete
@@ -735,17 +859,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
                 return
             }
 
-            let lines: [ScriptLine]
-            if let transcriptData = json["transcript"] as? [[String: Any]] {
-                lines = transcriptData.compactMap { dict -> ScriptLine? in
-                    guard let speaker = dict["speaker"] as? String,
-                          let text = dict["text"] as? String else { return nil }
-                    return ScriptLine(speaker: speaker, text: text)
-                }
-            } else {
-                lines = []
-            }
-            chunkTranscriptByIndex[chunkIndex] = lines
+            chunkTranscriptByIndex[chunkIndex] = ScriptLine.lines(from: json["transcript"])
             downloadChunkAudio(audioURL: audioURL, chunkIndex: chunkIndex)
 
         case "INTERRUPT_PROCESSING":
@@ -755,13 +869,13 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
 
         case "INTERRUPT_READY":
             guard let audioURL = json["audio_url"] as? String else { return }
+            if answerWasStreamed {
+                NSLog("Podcast: INTERRUPT_READY for an answer that was streamed — not playing it again")
+                return
+            }
 
-            if let transcriptData = json["transcript"] as? [[String: Any]] {
-                let lines = transcriptData.compactMap { dict -> ScriptLine? in
-                    guard let speaker = dict["speaker"] as? String,
-                          let text = dict["text"] as? String else { return nil }
-                    return ScriptLine(speaker: speaker, text: text)
-                }
+            if json["transcript"] != nil {
+                let lines = ScriptLine.lines(from: json["transcript"])
                 transcript.append(contentsOf: lines)
                 currentChunkLines = lines
                 delegate?.podcastDidUpdateTranscript(transcript)
@@ -804,7 +918,11 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             state = .error(message)
             delegate?.podcastDidError(message)
 
+        case "AUDIO_START", "AUDIO_DATA", "AUDIO_END":
+            handleStreamedAudio(type: type, json: json)
+
         case "PROGRESS":
+            noteServerProgress()
             let stage = json["stage"] as? String ?? ""
             let percent = json["percent"] as? Int ?? -1
             let message = json["message"] as? String
@@ -815,6 +933,204 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
 
         default:
             NSLog("Podcast: unknown message type: \(type)")
+        }
+    }
+
+    // MARK: - Streamed Audio
+
+    /// The server is still working on audio. A cold model takes a while before the first
+    /// AUDIO_DATA, and SESSION_CREATED now comes before any audio: without this the
+    /// buffering watchdog re-requests the stream while generation is under way.
+    private func noteServerProgress() {
+        if state == .buffering { armBufferingWatchdog() }
+    }
+
+    private func handleStreamedAudio(type: String, json: [String: Any]) {
+        let key: StreamedPartKey
+        if let index = json["chunk_index"] as? Int {
+            // Parts are invalidated while the user asks a question, as for CHUNK_READY.
+            guard state != .listening && state != .processingInterrupt else { return }
+            // A part whose audio is cached needs nothing more.
+            guard chunkAudioByIndex[index] == nil else { return }
+            key = .chunk(index)
+        } else {
+            // The answer to a question; it only belongs to the question being processed.
+            guard state == .processingInterrupt || streamingKey == .answer else { return }
+            key = .answer
+        }
+
+        switch type {
+        case "AUDIO_START":
+            let sampleRate = json["sample_rate"] as? Double ?? 24000
+            let lines = ScriptLine.lines(from: json["transcript"])
+            if streamedParts[key] == nil {
+                streamedParts[key] = PodcastStreamedPart(sampleRate: sampleRate)
+                lineStarts[key] = [:]
+                switch key {
+                case .chunk(let index):
+                    chunkTranscriptByIndex[index] = lines
+                case .answer:
+                    answerWasStreamed = true
+                    transcript.append(contentsOf: lines)
+                    currentChunkLines = lines
+                    delegate?.podcastDidUpdateTranscript(transcript)
+                }
+            }
+            NSLog("Podcast: AUDIO_START \(key) at \(Int(sampleRate)) Hz")
+            noteServerProgress()
+
+        case "AUDIO_DATA":
+            guard let seq = json["seq"] as? Int, let base64 = json["pcm"] as? String,
+                  let pcm = PodcastStreamedPart.decodePCM(base64: base64) else { return }
+            guard streamedParts[key] != nil else {
+                NSLog("Podcast: AUDIO_DATA for \(key) without AUDIO_START — ignoring")
+                return
+            }
+            streamedParts[key]?.append(seq: seq, pcm: pcm)
+            for entry in json["line_starts"] as? [[String: Any]] ?? [] {
+                if let line = entry["line"] as? Int, let start = (entry["start"] as? NSNumber)?.doubleValue {
+                    lineStarts[key, default: [:]][line] = start
+                }
+            }
+            noteServerProgress()
+            streamedPartDidGrow(key)
+
+        case "AUDIO_END":
+            guard streamedParts[key] != nil else { return }
+            streamedParts[key]?.finish()
+            NSLog("Podcast: AUDIO_END \(key) (\(String(format: "%.1f", streamedParts[key]?.duration ?? 0)) s)")
+            if case .chunk(let index) = key, let part = streamedParts[key] {
+                // The WAV holds the same audio as the MP3 that CHUNK_READY offers, which is then skipped.
+                if streamingKey != key {
+                    streamedParts[key] = nil
+                    // It plays from the WAV later: its lines keep the start times that came with the audio.
+                    if let starts = lineStarts.removeValue(forKey: key), var lines = chunkTranscriptByIndex[index] {
+                        for (line, start) in starts where lines.indices.contains(line) { lines[line].start = start }
+                        chunkTranscriptByIndex[index] = lines
+                    }
+                }
+                storeDownloadedChunk(data: part.wavData(), chunkIndex: index)
+            }
+            streamedPartDidGrow(key)
+
+        default:
+            break
+        }
+    }
+
+    /// Feed the playing part, or start the part that is due once enough of it is here.
+    private func streamedPartDidGrow(_ key: StreamedPartKey) {
+        guard let part = streamedParts[key] else { return }
+        if streamingKey == key, let sp = streamPlayer {
+            sp.update(with: part)
+            return
+        }
+        guard part.canPlay(queued: part.duration), !isPaused, !isAudioPlaying,
+              streamPlayer?.isFinished != false else { return }
+        switch key {
+        case .answer:
+            guard state == .processingInterrupt else { return }
+            startStreamingPart(.answer)
+        case .chunk(let index):
+            guard !isPlayingInterruptResponse, state != .idle,
+                  index == nextChunkToPlay(), chunkAudioByIndex[index] == nil else { return }
+            startStreamingPart(key)
+        }
+    }
+
+    private func startStreamingPart(_ key: StreamedPartKey) {
+        guard let part = streamedParts[key] else { return }
+        player?.stop()
+        player = nil
+        stopStreamPlayback()
+
+        let sp: PodcastStreamPlayer
+        do {
+            // A Bluetooth output that was idle, or in headset mode for the question, clips the first words.
+            let wakesOutput = key == .answer || key == .chunk(0)
+            sp = try PodcastStreamPlayer(sampleRate: part.sampleRate, leadIn: wakesOutput ? prependedSilenceDuration : 0)
+        } catch {
+            NSLog("Podcast: streamed playback failed for \(key): \(error)")
+            state = .error("Playback failed")
+            delegate?.podcastDidError("Audio playback failed")
+            return
+        }
+        sp.currentPart = { [weak self] in self?.streamedParts[key] }
+        sp.onStall = { [weak self] in
+            guard let self, self.streamPlayer === sp else { return }
+            NSLog("Podcast: streamed \(key) ran dry — buffering")
+            if self.state == .playing { self.state = .buffering }
+        }
+        sp.onResume = { [weak self] in
+            guard let self, self.streamPlayer === sp else { return }
+            NSLog("Podcast: streamed \(key) resumed")
+            self.bufferingStallRetries = 0
+            if self.state == .buffering { self.state = .playing }
+        }
+        sp.onFinish = { [weak self] in
+            guard let self, self.streamPlayer === sp else { return }
+            self.streamedPartDidFinishPlaying(key)
+        }
+        streamPlayer = sp
+        streamingKey = key
+
+        if AudioDuckMode.current.pausesMediaDuringPlayback {
+            MediaRemoteController.shared.pause()
+        }
+        switch key {
+        case .answer:
+            isPlayingInterruptResponse = true
+        case .chunk(let index):
+            let lines = chunkTranscriptByIndex[index] ?? []
+            if !lines.isEmpty {
+                transcript.append(contentsOf: lines)
+                currentChunkLines = lines
+                delegate?.podcastDidUpdateTranscript(transcript)
+            }
+            currentChunkIndex = index
+            bufferingStallRetries = 0
+            delegate?.podcastDidUpdateChunkProgress(current: index + 1, total: totalChunks)
+            sendChunkPlayed(index)
+        }
+        NSLog("Podcast: streaming \(key) with \(String(format: "%.1f", part.duration)) s buffered")
+        sp.start(with: part)
+        state = .playing
+        updateNowPlaying()
+        followPlayback()
+    }
+
+    private func streamedPartDidFinishPlaying(_ key: StreamedPartKey) {
+        keepStreamedAudio(key)
+        streamingKey = nil
+        stopFollowingPlayback()
+        playbackDidFinish()
+    }
+
+    /// Adds the streamed part's samples to the audio kept for export and replay.
+    /// A part cut off by a question never gets AUDIO_END or its MP3: what arrived is its audio.
+    private func keepStreamedAudio(_ key: StreamedPartKey) {
+        guard let part = streamedParts.removeValue(forKey: key), !part.samples.isEmpty else { return }
+        if case .chunk(let index) = key, let cached = chunkAudioByIndex[index] {
+            audioSegments.append(cached)
+            return
+        }
+        let wav = part.wavData()
+        audioSegments.append(wav)
+        if case .chunk(let index) = key {
+            chunkAudioByIndex[index] = wav
+            lastReceivedChunkIndex = max(lastReceivedChunkIndex, index)
+            delegate?.podcastDidUpdateCacheStatus(canExport: hasAllChunksCached, hasAny: hasAnyChunkCached)
+        }
+    }
+
+    /// Stop the streamed part for good, keeping what arrived of it.
+    private func stopStreamPlayback() {
+        guard let sp = streamPlayer else { return }
+        sp.stop()
+        streamPlayer = nil
+        if let key = streamingKey {
+            keepStreamedAudio(key)
+            streamingKey = nil
         }
     }
 
@@ -891,8 +1207,10 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         NSLog("Podcast: cached chunk \(chunkIndex) (\(chunkAudioByIndex.count)/\(totalChunks))")
         delegate?.podcastDidUpdateCacheStatus(canExport: hasAllChunksCached, hasAny: hasAnyChunkCached)
 
-        // If we're buffering for this chunk, play it now.
-        if !isPaused && !isPlayingInterruptResponse && (state == .buffering || (player?.isPlaying != true && state != .listening && state != .processingInterrupt && state != .idle)) {
+        // If we're buffering for this chunk, play it now. A streamed part that ran dry
+        // resumes by itself, and its own WAV lands here while it plays.
+        let streamActive = streamPlayer.map { !$0.isFinished } ?? false
+        if !isPaused && !isPlayingInterruptResponse && !streamActive && (state == .buffering || (!isAudioPlaying && state != .listening && state != .processingInterrupt && state != .idle)) {
             let needed = nextChunkToPlay()
             if chunkIndex == needed {
                 startPlayingChunk(chunkIndex)
@@ -908,7 +1226,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
     /// Index of the chunk that should play next based on currentChunkIndex
     /// and whether a player is currently active.
     private func nextChunkToPlay() -> Int {
-        if player != nil {
+        if hasLoadedPlayback {
             return currentChunkIndex + 1
         }
         // No player yet — either session just started or resumed after drain.
@@ -957,6 +1275,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             if AudioDuckMode.current.pausesMediaDuringPlayback {
                 MediaRemoteController.shared.pause()
             }
+            stopStreamPlayback()
             player = try AVAudioPlayer(data: playData)
             player?.delegate = self
             player?.prepareToPlay()
@@ -969,8 +1288,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             delegate?.podcastDidUpdateChunkProgress(current: chunkIndex + 1, total: totalChunks)
             sendChunkPlayed(chunkIndex)
 
-            currentChunkHadPrependedSilence = (chunkIndex == 0)
-            scheduleLineAdvancement(duration: player?.duration ?? 0, hasPrependedSilence: chunkIndex == 0)
+            followPlayback(silence: chunkIndex == 0 ? prependedSilenceDuration : 0)
         } catch {
             NSLog("Podcast: playback error for chunk \(chunkIndex): \(error)")
             state = .error("Playback failed")
@@ -991,14 +1309,14 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         audioSegments.append(data)
 
         do {
+            stopStreamPlayback()
             player = try AVAudioPlayer(data: data)
             player?.delegate = self
             player?.prepareToPlay()
             player?.play()
             state = .playing
             updateNowPlaying()
-            currentChunkHadPrependedSilence = false
-            scheduleLineAdvancement(duration: player?.duration ?? 0, hasPrependedSilence: false)
+            followPlayback()
         } catch {
             NSLog("Podcast: interrupt playback error: \(error)")
             state = .error("Playback failed")
@@ -1051,84 +1369,54 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
     /// The duration of silence prepended to the first chunk / replay audio.
     private let prependedSilenceDuration: TimeInterval = 0.4
 
-    /// Multiplier applied to each line's scheduled start offset to nudge
-    /// highlights slightly later than the raw char-weighted estimate.
-    /// Field observation: purely char-proportional timing ran ~5-10% ahead
-    /// of the actual audio, so highlights arrived before the speaker did.
-    private let lineAdvanceDelayFactor: Double = 1.07
-
-    /// Keep the last-line timer this far before the chunk's audio end so it
-    /// still fires before the chunk-finished delegate cancels pending timers.
-    private let lineAdvanceTailBuffer: TimeInterval = 0.15
-
-    /// Schedule the transcript highlight for the chunk in `player`.
-    /// - Parameter elapsed: playback position already covered, so a resume
-    ///   activates the line being spoken instead of replaying from the top.
-    private func scheduleLineAdvancement(
-        duration: TimeInterval,
-        hasPrependedSilence: Bool = false,
-        startingAt elapsed: TimeInterval = 0
-    ) {
-        cancelLineAdvanceTimers()
-        let lines = currentChunkLines
-        guard !lines.isEmpty, duration > 0 else { return }
-
-        // Estimate each line's spoken duration using character count (more accurate
-        // than word count because long words take proportionally longer to speak).
-        // Add a fixed pause at each speaker change to model the natural gap between turns.
-        let speakerChangePause: TimeInterval = 0.35
-        var weights = [Double]()
-        for (i, line) in lines.enumerated() {
-            // Character-based weight (minimum 10 chars to avoid near-zero weights)
-            var w = Double(max(line.text.count, 10))
-            // Add pause weight when the speaker changes
-            if i > 0 && lines[i].speaker != lines[i - 1].speaker {
-                w += speakerChangePause * 15.0 // ~15 chars ≈ 1 second of speech
-            }
-            weights.append(w)
-        }
-        let totalWeight = weights.reduce(0, +)
-
-        // If we prepended silence, that time is in the duration but isn't speech.
-        // Reserve it as an initial offset so the first line starts after the silence.
-        let silenceOffset: TimeInterval = hasPrependedSilence ? prependedSilenceDuration : 0
-        let speechDuration = duration - silenceOffset
-
-        // Clamp timers so the last line always fires before the audio player
-        // finishes the chunk (otherwise cancelLineAdvanceTimers would swallow
-        // a highlight that was shifted past the chunk end).
-        let maxDelay = silenceOffset + max(0, speechDuration - lineAdvanceTailBuffer)
-
-        // Absolute activation time of each line within the chunk.
-        var times: [TimeInterval] = []
-        var speechElapsed: TimeInterval = 0
-        for i in lines.indices {
-            let raw = i == 0 ? 0 : silenceOffset + speechElapsed * lineAdvanceDelayFactor
-            times.append(min(raw, maxDelay))
-            speechElapsed += (weights[i] / totalWeight) * speechDuration
-        }
-
-        // Everything already spoken collapses into "activate the latest one
-        // now"; only the rest gets a timer, offset by what has already played.
-        var current = 0
-        while current + 1 < lines.count && times[current + 1] <= elapsed { current += 1 }
-        activeLineId = lines[current].id
-        delegate?.podcastDidActivateLine(lines[current].id)
-
-        for i in (current + 1)..<lines.count {
-            let lineId = lines[i].id
-            let delay = max(0, times[i] - elapsed)
-            let timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-                self?.activeLineId = lineId
-                self?.delegate?.podcastDidActivateLine(lineId)
-            }
-            lineAdvanceTimers.append(timer)
+    /// Move the highlight with the playback position, sentence by sentence, like Read Aloud.
+    /// Pausing, buffering and resuming need nothing extra: the position just stops moving.
+    private func followPlayback(silence: TimeInterval = 0, usesStarts: Bool = true) {
+        highlightSilence = silence
+        highlightUsesStarts = usesStarts
+        highlightTimer?.invalidate()
+        updateHighlight()
+        highlightTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            self?.updateHighlight()
         }
     }
 
-    private func cancelLineAdvanceTimers() {
-        lineAdvanceTimers.forEach { $0.invalidate() }
-        lineAdvanceTimers.removeAll()
+    private func stopFollowingPlayback() {
+        highlightTimer?.invalidate()
+        highlightTimer = nil
+    }
+
+    /// The timeline of the lines playing now, and the position in them.
+    private func currentTimeline() -> (PodcastTimeline, TimeInterval)? {
+        let lines = currentChunkLines
+        guard !lines.isEmpty else { return nil }
+        let position: TimeInterval
+        let duration: TimeInterval?
+        var streamedStarts: [Int: TimeInterval] = [:]
+        if let key = streamingKey, let sp = streamPlayer, let part = streamedParts[key] {
+            position = sp.currentTime
+            duration = part.isComplete ? part.duration : nil
+            streamedStarts = lineStarts[key] ?? [:]
+        } else if let player {
+            position = player.currentTime - highlightSilence
+            duration = player.duration - highlightSilence
+        } else {
+            return nil
+        }
+        let timelineLines = lines.enumerated().map { i, line in
+            PodcastTimeline.Line(speaker: line.speaker, sentences: line.sentences,
+                                 start: highlightUsesStarts ? (line.start ?? streamedStarts[i]) : nil)
+        }
+        return (PodcastTimeline(lines: timelineLines, duration: duration), position)
+    }
+
+    private func updateHighlight() {
+        guard let (timeline, position) = currentTimeline(), let sentence = timeline.sentence(at: position) else { return }
+        let lineId = currentChunkLines[sentence.line].id
+        guard lineId != activeLineId || sentence.index != activeSentence else { return }
+        activeLineId = lineId
+        activeSentence = sentence.index
+        delegate?.podcastDidActivateLine(lineId, sentence: sentence.index)
     }
 
     /// Request the server eagerly stream all chunks from `fromIndex` onward.
@@ -1144,6 +1432,11 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
 
     // MARK: - Audio Helpers
 
+    /// Streamed parts are kept as WAV, downloaded ones as MP3; AVAudioFile goes by the extension.
+    private static func fileExtension(of audio: Data) -> String {
+        audio.starts(with: Array("RIFF".utf8)) ? "wav" : "mp3"
+    }
+
     /// Prepend a short silence to audio data so the audio device can wake up
     /// before speech begins. Returns new Data with silence + original audio.
     private func prependSilence(to audioData: Data, seconds: Double = 0.4) -> Data? {
@@ -1152,7 +1445,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        let srcFile = tmpDir.appendingPathComponent("src.mp3")
+        let srcFile = tmpDir.appendingPathComponent("src.\(Self.fileExtension(of: audioData))")
         try? audioData.write(to: srcFile)
 
         guard let audioFile = try? AVAudioFile(forReading: srcFile) else { return nil }
@@ -1203,7 +1496,11 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
             NSLog("Podcast: ignoring finish callback from a superseded player")
             return
         }
+        playbackDidFinish()
+    }
 
+    /// The part in `player` or `streamPlayer` played to its end.
+    private func playbackDidFinish() {
         // Replay finished — return to complete state
         if isReplaying {
             isReplaying = false
@@ -1239,6 +1536,10 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         // SESSION_CREATED was missed and the streaming server is still pushing).
         if chunkAudioByIndex[next] != nil {
             startPlayingChunk(next)
+            return
+        }
+        if let part = streamedParts[.chunk(next)], part.canPlay(queued: part.duration) {
+            startStreamingPart(.chunk(next))
             return
         }
 
@@ -1308,7 +1609,7 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         var processingFormat: AVAudioFormat?
 
         for (i, segment) in segments.enumerated() {
-            let tmpFile = tmpDir.appendingPathComponent("seg\(i).mp3")
+            let tmpFile = tmpDir.appendingPathComponent("seg\(i).\(Self.fileExtension(of: segment))")
             do {
                 try segment.write(to: tmpFile)
                 let audioFile = try AVAudioFile(forReading: tmpFile)
@@ -1385,8 +1686,13 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         cancelReconnect()
         disconnect()
         player?.stop()
+        streamPlayer?.stop()
+        streamPlayer = nil
+        streamingKey = nil
+        streamedParts = [:]
+        answerWasStreamed = false
         MediaRemoteController.shared.resumeIfWePaused()
-        cancelLineAdvanceTimers()
+        stopFollowingPlayback()
         currentChunkLines = []
         isPlayingInterruptResponse = false
         isReplaying = false
@@ -1458,6 +1764,9 @@ class PodcastManager: NSObject, AVAudioPlayerDelegate {
         if let p = player {
             info[MPMediaItemPropertyPlaybackDuration] = p.duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = p.currentTime
+        } else if let sp = streamPlayer, let key = streamingKey, let part = streamedParts[key] {
+            info[MPMediaItemPropertyPlaybackDuration] = part.duration
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = sp.currentTime
         }
 
         if totalChunks > 0 {

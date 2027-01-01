@@ -82,8 +82,8 @@ extension AppDelegate {
         podcastOverlay?.updateTitle(title)
     }
 
-    func podcastDidActivateLine(_ lineId: UUID) {
-        podcastOverlay?.activateLine(lineId)
+    func podcastDidActivateLine(_ lineId: UUID, sentence: Int) {
+        podcastOverlay?.activateLine(lineId, sentence: sentence)
     }
 
     func podcastDidUpdateProgress(stage: String, percent: Int, message: String?) {

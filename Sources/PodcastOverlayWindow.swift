@@ -29,6 +29,8 @@ class PodcastOverlayViewModel: ObservableObject {
     }
     @Published var activeSpeaker: String = ""
     @Published var activeLineId: UUID?
+    /// The sentence being spoken within the active line.
+    @Published var activeSentence = 0
     @Published var webSearchEnabled: Bool = UserDefaults.standard.bool(forKey: "podcast.webSearchEnabled")
     @Published var progressMessage: String = ""
     @Published var progressPercent: Int = -1
@@ -67,8 +69,9 @@ class PodcastOverlayViewModel: ObservableObject {
         }
     }
 
-    func activateLine(_ lineId: UUID) {
+    func activateLine(_ lineId: UUID, sentence: Int) {
         self.activeLineId = lineId
+        self.activeSentence = sentence
         if let line = transcript.first(where: { $0.id == lineId }) {
             self.activeSpeaker = line.speaker
         }
@@ -321,21 +324,18 @@ struct PodcastOverlayView: View {
                             let isActive = line.id == viewModel.activeLineId
                             let isPast = isPastLine(line)
                             HStack(alignment: .top, spacing: 6) {
-                                Text(line.speaker)
+                                Text(continuesTurn(line) ? "" : line.speaker)
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(isActive ? speakerColor(line.speaker) : (isPast ? .secondary.opacity(0.4) : .secondary.opacity(0.6)))
                                     .frame(width: 50, alignment: .trailing)
+                                    .padding(.vertical, 2)
 
-                                Text(line.text)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(isActive ? .primary : (isPast ? .secondary.opacity(0.45) : .primary.opacity(0.7)))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(Array(line.sentences.enumerated()), id: \.offset) { index, sentence in
+                                        sentenceRow(sentence, line: line, index: index, lineIsActive: isActive, lineIsPast: isPast)
+                                    }
+                                }
                             }
-                            .padding(.vertical, 2)
-                            .padding(.horizontal, 4)
-                            .background(isActive ? Color.accentColor.opacity(0.1) : Color.clear)
-                            .cornerRadius(4)
                             .id(line.id)
                         }
                     }
@@ -344,11 +344,10 @@ struct PodcastOverlayView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 8)
             }
-            .onChange(of: viewModel.activeLineId) { lineId in
-                if let lineId = lineId {
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        proxy.scrollTo(lineId, anchor: .top)
-                    }
+            .onChange(of: activeSentenceID) { id in
+                guard let id else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    proxy.scrollTo(id, anchor: .center)
                 }
             }
             .onChange(of: viewModel.transcript.count) { _ in
@@ -362,6 +361,33 @@ struct PodcastOverlayView: View {
                 }
             }
         }
+    }
+
+    private var activeSentenceID: String? {
+        viewModel.activeLineId.map { "\($0)-\(viewModel.activeSentence)" }
+    }
+
+    /// Only the sentence being spoken is highlighted; those already spoken fade, as in Read Aloud.
+    private func sentenceRow(_ text: String, line: ScriptLine, index: Int, lineIsActive: Bool, lineIsPast: Bool) -> some View {
+        let isActive = lineIsActive && index == viewModel.activeSentence
+        let isPast = lineIsPast || (lineIsActive && index < viewModel.activeSentence)
+        return Text(text)
+            .font(.system(size: 12))
+            .foregroundColor(isActive ? .primary : (isPast ? .secondary.opacity(0.45) : .primary.opacity(0.7)))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 2)
+            .padding(.horizontal, 4)
+            .background(isActive ? Color.accentColor.opacity(0.1) : Color.clear)
+            .cornerRadius(4)
+            .id("\(line.id)-\(index)")
+    }
+
+    /// The speaker's name is shown once per turn.
+    private func continuesTurn(_ line: ScriptLine) -> Bool {
+        guard let index = viewModel.indexOfLine(id: line.id), index > 0 else { return false }
+        let previous = viewModel.transcript[index - 1]
+        return !previous.isInterruptMarker && previous.speaker == line.speaker
     }
 
     /// Whether `line` comes before the active one.
@@ -619,9 +645,9 @@ class PodcastOverlayWindow {
         }
     }
 
-    func activateLine(_ lineId: UUID) {
+    func activateLine(_ lineId: UUID, sentence: Int) {
         DispatchQueue.main.async { [self] in
-            viewModel.activateLine(lineId)
+            viewModel.activateLine(lineId, sentence: sentence)
         }
     }
 

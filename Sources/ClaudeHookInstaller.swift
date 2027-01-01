@@ -16,6 +16,7 @@ final class ClaudeHookInstaller: ObservableObject {
 
     @Published private(set) var recap: State = .notInstalled
     @Published private(set) var approvals: State = .notInstalled
+    @Published private(set) var dictionary: State = .notInstalled
     @Published private(set) var lastError: String?
 
     private let home = FileManager.default.homeDirectoryForCurrentUser
@@ -28,9 +29,11 @@ final class ClaudeHookInstaller: ObservableObject {
         guard let settings = try? readSettings() else {
             recap = .notInstalled
             approvals = .notInstalled
+            dictionary = .notInstalled
             return
         }
         approvals = ClaudeHooks.isInstalled(.approvals, in: settings) ? .installed : .notInstalled
+        dictionary = ClaudeHooks.isInstalled(.dictionary, in: settings) ? .installed : .notInstalled
         if !ClaudeHooks.isInstalled(.recap, in: settings) {
             recap = .notInstalled
         } else if let bundled = bundledScript, let current = try? Data(contentsOf: scriptFile),

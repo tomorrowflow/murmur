@@ -58,4 +58,26 @@ final class ClaudeHooksTests: XCTestCase {
         let removed = ClaudeHooks.removing(.recap, from: userSettings)
         XCTAssertEqual((removed["hooks"] as? [String: Any])?.count, 1)
     }
+
+    func testDictionaryHookSitsBesideTheRecapOnStop() {
+        let withRecap = ClaudeHooks.installing(.recap, scriptPath: script, into: userSettings)
+        let both = ClaudeHooks.installing(.dictionary, scriptPath: script, into: withRecap)
+        XCTAssertTrue(ClaudeHooks.isInstalled(.dictionary, in: both))
+        XCTAssertTrue(ClaudeHooks.isInstalled(.recap, in: both))
+        let hooks = both["hooks"] as? [String: Any]
+        XCTAssertEqual((hooks?["UserPromptSubmit"] as? [[String: Any]])?.count, 1)
+
+        let removed = ClaudeHooks.removing(.dictionary, from: both)
+        XCTAssertFalse(ClaudeHooks.isInstalled(.dictionary, in: removed))
+        XCTAssertTrue(ClaudeHooks.isInstalled(.recap, in: removed))
+        XCTAssertNil((removed["hooks"] as? [String: Any])?["UserPromptSubmit"])
+    }
+
+    func testDictionaryHookNeedsBothEvents() {
+        var settings = ClaudeHooks.installing(.dictionary, scriptPath: script, into: [:])
+        var hooks = settings["hooks"] as! [String: Any]
+        hooks["UserPromptSubmit"] = nil
+        settings["hooks"] = hooks
+        XCTAssertFalse(ClaudeHooks.isInstalled(.dictionary, in: settings))
+    }
 }

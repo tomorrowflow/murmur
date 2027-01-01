@@ -27,6 +27,80 @@ struct LLMServerSection: View {
     var body: some View {
         Section {
             HStack(spacing: 8) {
+                Text("Provider").frame(width: labelWidth, alignment: .leading)
+                Picker("", selection: $viewModel.provider) {
+                    Text("OpenAI-compatible server").tag(LLMProvider.server)
+                    Text("Claude (Anthropic API)").tag(LLMProvider.claude)
+                }
+                .labelsHidden()
+            }
+
+            if viewModel.provider == .claude {
+                claudeFields
+            } else {
+                serverFields
+            }
+
+            HStack(spacing: 8) {
+                Button("Test") { viewModel.testModel() }
+                    .disabled((viewModel.provider == .server && viewModel.ollamaModel.isEmpty) || viewModel.testResult == .running)
+                switch viewModel.testResult {
+                case .idle: EmptyView()
+                case .running: ProgressView().controlSize(.small)
+                case .answered(let seconds):
+                    Label(String(format: "Answered in %.1f s", seconds), systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11)).foregroundStyle(.green)
+                case .failed(let message):
+                    Text(message).font(.system(size: 11)).foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("LLM")
+        } footer: {
+            caption("Used by dictation cleanup, modes, translation, command mode, Claude Code recaps, Read Aloud answers and the dictionary. A server is any OpenAI-compatible one, such as Ollama; its API key is sent as a Bearer token. Claude uses the Anthropic API and bills your Console account. Keys are kept in the Keychain.")
+        }
+        .onAppear { viewModel.load() }
+        .onChange(of: viewModel.ollamaModel) { viewModel.testResult = .idle }
+        .onChange(of: viewModel.claudeModel) { viewModel.testResult = .idle }
+        .onChange(of: viewModel.provider) {
+            viewModel.testResult = .idle
+            if viewModel.provider == .claude { viewModel.refreshClaudeModels() }
+        }
+        .onChange(of: viewModel.ollamaURL) {
+            // Debounced: this fires per keystroke, and each refresh is a live /v1/models request.
+            viewModel.scheduleModelsRefresh()
+        }
+    }
+
+    @ViewBuilder private var claudeFields: some View {
+        HStack(spacing: 8) {
+            Text("API Key").frame(width: labelWidth, alignment: .leading)
+            SecureField("", text: $viewModel.claudeAPIKey, prompt: Text("sk-ant-… from platform.claude.com"))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { viewModel.refreshClaudeModels() }
+        }
+        .labelsHidden()
+
+        HStack(spacing: 8) {
+            Text("Model").frame(width: labelWidth, alignment: .leading)
+            Picker("", selection: $viewModel.claudeModel) {
+                ForEach(viewModel.claudeModelChoices, id: \.self) { Text($0).tag($0) }
+            }
+            .labelsHidden()
+            Button(action: { viewModel.refreshClaudeModels() }) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 12))
+            }
+            .buttonStyle(.plain)
+            .help("Refresh the list of Claude models")
+        }
+        if let error = viewModel.claudeModelsError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11)).foregroundStyle(.orange)
+        }
+    }
+
+    @ViewBuilder private var serverFields: some View {
+            HStack(spacing: 8) {
                 Text("Server URL").frame(width: labelWidth, alignment: .leading)
                 TextField("", text: $viewModel.ollamaURL, prompt: Text("http://localhost:11434"))
                     .textFieldStyle(.roundedBorder)
@@ -68,31 +142,6 @@ struct LLMServerSection: View {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11)).foregroundStyle(.orange)
             }
-
-            HStack(spacing: 8) {
-                Button("Test") { viewModel.testModel() }
-                    .disabled(viewModel.ollamaModel.isEmpty || viewModel.testResult == .running)
-                switch viewModel.testResult {
-                case .idle: EmptyView()
-                case .running: ProgressView().controlSize(.small)
-                case .answered(let seconds):
-                    Label(String(format: "Answered in %.1f s", seconds), systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11)).foregroundStyle(.green)
-                case .failed(let message):
-                    Text(message).font(.system(size: 11)).foregroundStyle(.orange)
-                }
-            }
-        } header: {
-            Text("LLM server")
-        } footer: {
-            caption("Any OpenAI-compatible server, such as Ollama. Used by dictation cleanup, modes, translation, command mode, Claude Code recaps and Read Aloud answers. The API key is sent as a Bearer token and kept in the Keychain.")
-        }
-        .onAppear { viewModel.load() }
-        .onChange(of: viewModel.ollamaModel) { viewModel.testResult = .idle }
-        .onChange(of: viewModel.ollamaURL) {
-            // Debounced: this fires per keystroke, and each refresh is a live /v1/models request.
-            viewModel.scheduleModelsRefresh()
-        }
     }
 }
 
@@ -193,6 +242,36 @@ class ReadAloudSettingsViewModel: ObservableObject {
     @Published var availableModels: [String] = []
     @Published var isLoadingModels: Bool = false
     @Published var modelsError: String?
+    @Published var provider: LLMProvider = .server { didSet { persist(provider.rawValue, forKey: LLMProvider.defaultsKey) } }
+    @Published var claudeAPIKey: String = "" { didSet { persistSecret(claudeAPIKey, forKey: LLMClient.claudeAPIKeyKey) } }
+    @Published var claudeModel: String = LLMClient.defaultClaudeModel { didSet { persist(claudeModel, forKey: LLMClient.claudeModelKey) } }
+    @Published var claudeModels: [String] = []
+    @Published var claudeModelsError: String?
+
+    /// The models the key can use, or the default until the list has loaded.
+    var claudeModelChoices: [String] {
+        var models = claudeModels.isEmpty ? [LLMClient.defaultClaudeModel] : claudeModels
+        if !models.contains(claudeModel) { models.insert(claudeModel, at: 0) }
+        return models
+    }
+
+    func refreshClaudeModels() {
+        let key = claudeAPIKey
+        guard !key.isEmpty else { return }
+        Task {
+            var models: [String] = []
+            var failure: String?
+            do {
+                models = try await LLMClient.fetchClaudeModels(apiKey: key)
+            } catch {
+                failure = "Couldn't list the Claude models: \(error.localizedDescription)"
+            }
+            await MainActor.run {
+                self.claudeModels = models
+                self.claudeModelsError = failure
+            }
+        }
+    }
 
     private func persist(_ value: Any, forKey key: String) {
         guard !isLoading else { return }
@@ -215,6 +294,11 @@ class ReadAloudSettingsViewModel: ObservableObject {
         ollamaAPIKey = SecretsStore.get("readAloud.ollamaAPIKey") ?? ""
         resumeBehavior = defaults.string(forKey: "readAloud.resumeBehavior") ?? "ask"
         draftEditingEditor = defaults.string(forKey: "draftEditing.editor") ?? "auto"
+        provider = LLMProvider.current
+        claudeAPIKey = SecretsStore.get(LLMClient.claudeAPIKeyKey) ?? ""
+        let chosen = defaults.string(forKey: LLMClient.claudeModelKey) ?? ""
+        claudeModel = chosen.isEmpty ? LLMClient.defaultClaudeModel : chosen
+        if provider == .claude { refreshClaudeModels() }
     }
 
     /// Coalesces the per-keystroke URL changes into one request.

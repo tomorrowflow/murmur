@@ -442,6 +442,23 @@ extension AppDelegate {
             }
         }
 
+        // Claude Code UserPromptSubmit and Stop hooks (ClaudeHooks.Hook.dictionary): prompts Murmur
+        // dictated, with Claude's answers, feed the dictionary's inbox. Answers at once; an empty
+        // object changes nothing in Claude Code.
+        server.post("/api/v1/claude/dictation-learning") { body in
+            guard let json = MurmurHTTPServer.parseJSON(body),
+                  let event = json["hook_event_name"] as? String,
+                  let session = json["session_id"] as? String else {
+                return (400, MurmurHTTPServer.jsonResponse(["error": "Invalid JSON"]))
+            }
+            let prompt = json["prompt"] as? String
+            let reply = json["last_assistant_message"] as? String
+            await MainActor.run {
+                DictionaryLearner.shared.hookEvent(event, session: session, prompt: prompt, lastAssistantMessage: reply)
+            }
+            return (200, MurmurHTTPServer.jsonResponse([:]))
+        }
+
         // GET /api/v1/debug/state — snapshot of the recap queue + audio-busy
         // flags, for diagnosing "hook got 200 but no TTS played" cases. Handy
         // to curl from another machine when the recap pipeline appears stuck.

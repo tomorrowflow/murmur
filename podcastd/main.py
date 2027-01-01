@@ -4,19 +4,21 @@ import asyncio
 import json
 import logging
 import time
+from functools import partial
 from pathlib import Path
 
 import websockets
 
 from aiohttp import web
 
-from audio_generator import cancel_session_prompts, generate_audio, interrupt_comfyui, resolve_preset
+from audio_generator import first_chunk_words, generate_audio, resolve_preset
 from chunk_manager import split_into_chunks
 from config import cfg
 from ingest import ingest_email, ingest_pdf, ingest_url
 from interrupt_handler import handle_interrupt
 from script_generator import _resolve_target_minutes, generate_script
 from session import PodcastSession, SessionState
+import audio_stream
 import progress
 
 logging.basicConfig(
@@ -163,6 +165,15 @@ async def _safe_send(websocket, data: dict) -> bool:
         return False
 
 
+def _audio_relay(websocket, session: PodcastSession, chunk_index: int | None, transcript: list[dict]):
+    """on_audio callback that streams one part to the client, or None if it didn't ask for that."""
+    if not session.stream_audio:
+        return None
+    return audio_stream.relay(
+        lambda data: _safe_send(websocket, data), session.session_id, chunk_index, transcript,
+    )
+
+
 # ---------- WebSocket Server ----------
 
 
@@ -251,15 +262,18 @@ async def ws_handler(websocket: websockets.WebSocketServerProtocol) -> None:
                     at_chunk_index = msg.get("at_chunk_index")
                     s = sessions.get(sid)
                     if s and question:
-                        if isinstance(at_chunk_index, int) and 0 <= at_chunk_index < len(s.chunks):
-                            # Client tells us the actual playback position. Clamp so we
-                            # never move backwards (a late CHUNK_PLAYED could still win).
-                            if at_chunk_index > s.current_chunk_index:
-                                s.mark_chunk_delivered(at_chunk_index)
                         # Cancel ALL in-flight work (prefetch + delivery + stream)
                         # before starting interrupt, so nothing holds the gpu_lock
                         _cancel_prefetches(sid)
                         _cancel_work_tasks(sid)
+                        if isinstance(at_chunk_index, int) and 0 <= at_chunk_index < len(s.chunks):
+                            # Client tells us the actual playback position. Never move
+                            # backwards (a late CHUNK_PLAYED could still win).
+                            if at_chunk_index >= s.current_chunk_index:
+                                s.mark_chunk_delivered(at_chunk_index)
+                                at_line = msg.get("at_line")
+                                if isinstance(at_line, int) and at_line >= 0:
+                                    s.cut_current_chunk_after(at_line)
                         # Non-blocking: spawn background task for interrupt
                         _spawn_work(sid, _handle_interrupt(websocket, s, question))
                     else:
@@ -305,6 +319,7 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
     content = msg.get("content", "")
     subject = msg.get("subject", "")
     session.web_search_enabled = msg.get("web_search", False)
+    session.stream_audio = msg.get("stream_audio", False)
     session.model_preset = msg.get("model", "large-q4")
     target_length = msg.get("target_length", "auto")
     host_a_name = msg.get("host_a_name") or cfg.HOST_A_NAME
@@ -358,8 +373,20 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         )
         session.title = title
         session.original_script = script
-        session.chunks = split_into_chunks(script)
+        session.chunks = split_into_chunks(script, first_words=first_chunk_words(chunk_model))
         session.state = SessionState.GENERATING
+
+        if session.stream_audio:
+            # The client needs the session before the first audio arrives. All
+            # parts run in the background, so it can already interrupt or stop.
+            await _safe_send(websocket, {
+                "type": "SESSION_CREATED",
+                "session_id": session.session_id,
+                "title": title,
+                "total_chunks": len(session.chunks),
+            })
+            _spawn_work(session.session_id, _stream_chunks(websocket, session, 0))
+            return session
 
         # Generate first chunk audio (serialised via GPU lock)
         await _safe_send(websocket, {
@@ -369,12 +396,12 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         })
         progress_cb = _make_progress_cb(websocket, session.session_id, f"chunk 1/{len(session.chunks)}")
         async with gpu_lock:
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[0], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=session.session_id,
+                quantize_llm=chunk_quantize,
                 on_progress=progress_cb, host_a_name=host_a_name,
             )
-        session.chunk_audio_files[0] = audio_file
+        session.chunk_audio_files[0] = audio
         session.state = SessionState.READY
 
         await _safe_send(websocket, {
@@ -389,8 +416,8 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
             "type": "CHUNK_READY",
             "session_id": session.session_id,
             "chunk_index": 0,
-            "audio_url": audio_file,
-            "transcript": session.chunks[0],
+            "audio_url": audio.filename,
+            "transcript": audio.transcript(session.chunks[0]),
         })
         session.last_streamed_chunk_index = 0
 
@@ -437,7 +464,7 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 return
 
             if idx in session.chunk_audio_files:
-                audio_file = session.chunk_audio_files[idx]
+                audio = session.chunk_audio_files[idx]
             else:
                 chunk_model, chunk_quantize = resolve_preset(session.model_preset)
                 await _safe_send(websocket, {
@@ -449,13 +476,14 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 async with gpu_lock:
                     if sid not in sessions:
                         return
-                    audio_file = await generate_audio(
+                    audio = await generate_audio(
                         session.chunks[idx], model=chunk_model,
-                        quantize_llm=chunk_quantize, session_id=sid,
+                        quantize_llm=chunk_quantize,
                         on_progress=progress_cb,
                         host_a_name=getattr(session, "host_a_name", None),
+                        on_audio=_audio_relay(websocket, session, idx, session.chunks[idx]),
                     )
-                session.chunk_audio_files[idx] = audio_file
+                session.chunk_audio_files[idx] = audio
 
             if sid not in sessions:
                 return
@@ -464,8 +492,8 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 "type": "CHUNK_READY",
                 "session_id": sid,
                 "chunk_index": idx,
-                "audio_url": audio_file,
-                "transcript": session.chunks[idx],
+                "audio_url": audio.filename,
+                "transcript": audio.transcript(session.chunks[idx]),
             })
             if not sent:
                 # WebSocket closed — stop eager streaming. The connection-close
@@ -528,7 +556,7 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
 
     # Check if audio is ready (from prefetch or previous generation)
     if next_idx in session.chunk_audio_files:
-        audio_file = session.chunk_audio_files[next_idx]
+        audio = session.chunk_audio_files[next_idx]
     else:
         # Generate on demand (prefetch missed or failed)
         log.info("On-demand generation for chunk %d", next_idx)
@@ -542,13 +570,13 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
         async with gpu_lock:
             if sid not in sessions:
                 return  # session gone while waiting for lock
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[next_idx], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=sid,
+                quantize_llm=chunk_quantize,
                 on_progress=progress_cb,
                 host_a_name=getattr(session, "host_a_name", None),
             )
-        session.chunk_audio_files[next_idx] = audio_file
+        session.chunk_audio_files[next_idx] = audio
 
     if sid not in sessions:
         return
@@ -559,8 +587,8 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
         "type": "CHUNK_READY",
         "session_id": sid,
         "chunk_index": next_idx,
-        "audio_url": audio_file,
-        "transcript": session.chunks[next_idx],
+        "audio_url": audio.filename,
+        "transcript": audio.transcript(session.chunks[next_idx]),
     })
 
     # Prefetch the chunk after next
@@ -571,10 +599,6 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
 
 async def _handle_interrupt(websocket, session: PodcastSession, question: str) -> None:
     """Handle interrupt — runs as a background task so message loop stays free."""
-    # Delete all queued ComfyUI prompts and kill the running one.
-    # cancel_session_prompts does both /queue delete + /interrupt.
-    await cancel_session_prompts(session.session_id)
-
     if not await _safe_send(websocket, {
         "type": "INTERRUPT_PROCESSING",
         "session_id": session.session_id,
@@ -600,10 +624,11 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
         async with gpu_lock:
             if session.session_id not in sessions:
                 return  # session gone while waiting for lock
-            audio_file, response_lines = await handle_interrupt(
+            audio, response_lines = await handle_interrupt(
                 session, question,
                 on_progress=progress_cb,
                 on_llm_progress=llm_progress,
+                audio_relay=partial(_audio_relay, websocket, session, None) if session.stream_audio else None,
             )
 
         if session.session_id not in sessions:
@@ -612,8 +637,8 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
         if not await _safe_send(websocket, {
             "type": "INTERRUPT_READY",
             "session_id": session.session_id,
-            "audio_url": audio_file,
-            "transcript": response_lines,
+            "audio_url": audio.filename,
+            "transcript": audio.transcript(response_lines),
         }):
             return
 
@@ -714,13 +739,13 @@ async def _prefetch_chunk(session: PodcastSession, chunk_idx: int) -> None:
         async with gpu_lock:
             if session.session_id not in sessions:
                 return  # session gone while waiting for lock
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[chunk_idx], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=session.session_id,
+                quantize_llm=chunk_quantize,
                 host_a_name=getattr(session, "host_a_name", None),
             )
-        session.chunk_audio_files[chunk_idx] = audio_file
-        log.info("Prefetched chunk %d: %s", chunk_idx, audio_file)
+        session.chunk_audio_files[chunk_idx] = audio
+        log.info("Prefetched chunk %d: %s", chunk_idx, audio.filename)
     except asyncio.CancelledError:
         log.info("Prefetch cancelled for chunk %d", chunk_idx)
     except Exception:
@@ -744,11 +769,9 @@ def _cleanup_session(session_id: str) -> None:
     session = sessions.pop(session_id, None)
     chunk_delivery_active.discard(session_id)
     stream_active.discard(session_id)
+    # Cancelling a task also takes its prompt out of ComfyUI (generate_audio).
     _cancel_prefetches(session_id)
     _cancel_work_tasks(session_id)
-    # Cancel queued prompts AND interrupt the currently running GPU job
-    asyncio.create_task(cancel_session_prompts(session_id))
-    asyncio.create_task(interrupt_comfyui())
     if session:
         log.info("Cleaned up session %s", session_id)
 

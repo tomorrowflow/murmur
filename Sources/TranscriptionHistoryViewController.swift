@@ -34,6 +34,7 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
     private let scrollView: NSScrollView
     private let clearButton: NSButton
     private let refreshButton: NSButton
+    private let exportButton = NSButton(title: "Export for Dictionary…", target: nil, action: nil)
     private let titleLabel: NSTextField
     private let filterControl: NSSegmentedControl
     private let searchField: NSSearchField
@@ -138,6 +139,13 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         refreshButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(refreshButton)
 
+        exportButton.target = self
+        exportButton.action = #selector(exportForDictionary)
+        exportButton.bezelStyle = .rounded
+        exportButton.toolTip = "Save your dictations as a .jsonl file to learn dictionary words from, in Settings → Dictionary on any Mac or with Claude (docs/DICTIONARY-FROM-CHATS.md)"
+        exportButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(exportButton)
+
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
             titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
@@ -161,7 +169,10 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
 
             refreshButton.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
             refreshButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            refreshButton.widthAnchor.constraint(equalToConstant: 100)
+            refreshButton.widthAnchor.constraint(equalToConstant: 100),
+
+            exportButton.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
+            exportButton.leadingAnchor.constraint(equalTo: clearButton.trailingAnchor, constant: 12)
         ])
     }
 
@@ -240,6 +251,25 @@ class TranscriptionHistoryViewController: NSViewController, NSTableViewDelegate,
         if alert.runModal() == .alertFirstButtonReturn {
             TranscriptionHistory.shared.clearHistory()
             loadEntries()
+        }
+    }
+
+    /// The dictations in the format of scripts/collect-dictations.py, for another Murmur or for Claude.
+    @objc private func exportForDictionary() {
+        let records = DictionaryLearner.historyRecords()
+        guard !records.isEmpty else { return }
+        let panel = NSSavePanel()
+        let host = Host.current().localizedName?.replacingOccurrences(of: " ", with: "-").lowercased() ?? "mac"
+        let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        panel.nameFieldStringValue = "murmur-dictations-\(host)-\(day).jsonl"
+        guard let window = view.window else { return }
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try DictationRecords.jsonl(records).write(to: url, options: .atomic)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
         }
     }
 

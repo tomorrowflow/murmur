@@ -36,7 +36,7 @@ async def main():
     for seed in SEEDS:
         print(f"  Seed {seed:5d} ... ", end="", flush=True)
         try:
-            filename = await generate_audio(TEST_SCRIPT, seed=seed, model=cfg.CHUNK_MODEL)
+            filename = (await generate_audio(TEST_SCRIPT, seed=seed, model=cfg.CHUNK_MODEL)).filename
             print(f"done → {filename}")
         except Exception as e:
             print(f"FAILED: {e}")

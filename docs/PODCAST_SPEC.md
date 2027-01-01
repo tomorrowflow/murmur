@@ -140,9 +140,9 @@ All messages are JSON with a `type` field.
 
 | Type | Payload | Purpose |
 |------|---------|---------|
-| `INGEST` | `{content_type, content, subject?, web_search?, model?, target_length?}` | Start new session |
+| `INGEST` | `{content_type, content, subject?, web_search?, model?, target_length?, stream_audio?}` | Start new session |
 | `NEXT_CHUNK` | `{session_id}` | Request next audio chunk |
-| `INTERRUPT` | `{session_id, question}` | User interrupted with voice question |
+| `INTERRUPT` | `{session_id, question, at_chunk_index?, at_line?}` | User interrupted with voice question |
 | `STOP` | `{session_id}` | End session, clean up audio files |
 | `PING` | `{}` | Keepalive |
 
@@ -245,6 +245,45 @@ The client uses `speaker` and `text` fields to render the overlay transcript. Mi
 - `LLM_ERROR` — script generation failed
 - `AUDIO_ERROR` — ComfyUI/VibeVoice failed
 - `SESSION_NOT_FOUND` — invalid session_id
+
+### 3.2.2 Streamed audio
+
+A client that sends `"stream_audio": true` in `INGEST` gets each part's audio while it is
+being generated. Without the flag, or when ComfyUI lacks the node in
+`comfyui/murmur-vibevoice-stream/`, none of these messages are sent and only `CHUNK_READY` /
+`INTERRUPT_READY` arrive, so a client must always support those.
+
+| Type | Payload | Purpose |
+|------|---------|---------|
+| `AUDIO_START` | `{session_id, chunk_index, sample_rate, transcript}` | A part's first audio is about to follow |
+| `AUDIO_DATA` | `{session_id, chunk_index, seq, pcm, line_starts?}` | About 0.5 s of audio |
+| `AUDIO_END` | `{session_id, chunk_index}` | All audio of this part was sent |
+
+- `pcm` is base64 of mono int16 little-endian samples at `sample_rate` (24000). `seq` counts up
+  from 0 within a part.
+- `line_starts` is `[{"line": 2, "start": 18.933}]`: the transcript lines that begin in this piece, and
+  when, in seconds from the start of the part. Only present when a line begins.
+- `chunk_index` is `null` for the answer to an interrupt.
+- `CHUNK_READY` / `INTERRUPT_READY` with the finished MP3 follow about 0.5 s after `AUDIO_END`. The
+  MP3 holds the same audio.
+- With the flag, `SESSION_CREATED` comes before the first audio instead of after it.
+- A new `AUDIO_START` for a `chunk_index` replaces whatever arrived for it before: after
+  `RESUME_SESSION` or `STREAM_CHUNKS` an unfinished part is generated again from its beginning.
+- Parts already generated are sent as `CHUNK_READY` only.
+- A part cut off by `INTERRUPT` gets neither `AUDIO_END` nor `CHUNK_READY`.
+
+### 3.2.3 Line start times
+
+The `transcript` lines of `CHUNK_READY` and `INTERRUPT_READY` carry `"start"`, in seconds from the start
+of the part, also for clients that don't stream. The times are exact: VibeVoice speaks each speaker
+turn separately. A line has no `start` when:
+
+- it continues the same speaker's previous line (the two are spoken as one turn), or
+- ComfyUI lacks the streaming node, or answered from its cache. Then no line has one.
+
+`INTERRUPT` takes an optional `at_line`: the index of the last line the listener heard in the part
+`at_chunk_index`. Later lines of that part then count as not yet heard and go into the revised
+script. Without `at_line` the whole part counts as heard.
 
 ### 3.3 Session State Machine
 
@@ -797,6 +836,49 @@ curl https://podcastd.internal.yourdomain.com/audio/<filename> -o test.wav
 |---------|-------|
 | podcastd URL | `wss://podcastd.internal.yourdomain.com` |
 | Audio base URL | `https://podcastd.internal.yourdomain.com` |
+
+Audio base URL must not end with a slash. Ports 8765 (WebSocket) and 8766 (HTTP) are unencrypted:
+`wss://` and `https://` don't work with them.
+
+### Access over Tailscale
+
+Tailscale can provide the address and a trusted certificate, so no own domain, `/etc/hosts` entry or
+self-signed certificate is needed. Only devices in your tailnet can connect this way.
+
+Needs Tailscale on the server and the Mac, with MagicDNS and HTTPS certificates enabled in the
+[admin console](https://login.tailscale.com/admin/dns). The server's full name then appears in the
+public certificate transparency log.
+
+On the server, with podcastd running:
+
+```bash
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8765
+sudo tailscale serve --bg --https=8443 --set-path=/audio http://127.0.0.1:8766/audio
+sudo tailscale serve --bg --https=8443 --set-path=/voice-samples http://127.0.0.1:8766/voice-samples
+sudo tailscale serve --bg --https=8443 --set-path=/health http://127.0.0.1:8766/health
+tailscale serve status
+```
+
+Port 8443 is used because Traefik already has 443. The configuration survives reboots, and Tailscale
+renews the certificate itself.
+
+On the Mac (the first request can take a few seconds while the certificate is issued):
+
+```bash
+curl https://<server>.<tailnet>.ts.net:8443/health
+# → {"status": "ok", "sessions": 0}
+```
+
+| Setting | Value |
+|---------|-------|
+| podcastd URL | `wss://<server>.<tailnet>.ts.net:8443` |
+| Audio base URL | `https://<server>.<tailnet>.ts.net:8443` |
+
+To remove it, run `sudo tailscale serve --https=8443 off`, and the same with each `--set-path`.
+Don't use `tailscale serve reset`: it also removes what other services on the machine have set up.
+
+podcastd has no login, and Docker publishes 8765 and 8766 on every network interface, so the local
+network can reach it too.
 
 ---
 

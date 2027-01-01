@@ -3,13 +3,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import subprocess
-from collections.abc import Callable
+import re
+import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 import websockets
 
+from audio_stream import AudioCallback
 from config import cfg
 
 # Type alias for progress callbacks: (elapsed_seconds, estimated_total_seconds)
@@ -17,8 +20,10 @@ ProgressCallback = Callable[[float, float], None] | None
 
 log = logging.getLogger(__name__)
 
-# Track in-flight ComfyUI prompt IDs per session for cleanup
-active_prompts: dict[str, set[str]] = {}  # session_id → {prompt_id, ...}
+
+class ComfyJobFailed(RuntimeError):
+    """ComfyUI reported that the prompt failed or was interrupted."""
+
 
 # Client preset key → (comfyui_model_dir, quantize_llm)
 # All models use "full precision" for quantize_llm since they are either
@@ -33,16 +38,24 @@ DEFAULT_PRESET = "large-q4"
 
 
 # Rough generation speed: seconds per character of input text, by model.
-# Calibrated from observed generation times on RTX 3090 (diffusion_steps=20).
-# 1.5B measured at ~0.035 s/char; Q4/Q8/Large bumped ~25% after field
-# observation that the original numbers ran short on Q8 in practice.
+# Measured 2027-01-01 on an RTX 3090 with a 217-word part at diffusion_steps=10,
+# model already loaded. VibeVoice-Large was not re-measured (20-step value).
 _MODEL_SECS_PER_CHAR: dict[str, float] = {
     "VibeVoice-Large": 0.138,        # ~7 chars/s, slowest
-    "VibeVoice-Large-Q8": 0.0875,    # ~11 chars/s
-    "VibeVoice7b-low-vram": 0.0625,  # ~16 chars/s
-    "VibeVoice-1.5B": 0.035,         # ~29 chars/s, fastest
+    "VibeVoice-Large-Q8": 0.095,     # ~10 chars/s, 1.5 s per second of audio
+    "VibeVoice7b-low-vram": 0.039,   # ~26 chars/s, 0.64 s per second of audio
+    "VibeVoice-1.5B": 0.0275,        # ~36 chars/s, 0.45 s per second of audio
 }
 _OVERHEAD_SECS = 5.0
+
+# Models that generate faster than the audio plays. Only these can start with a
+# short first part; the others would just stop more often.
+_FASTER_THAN_SPEECH = {"VibeVoice7b-low-vram", "VibeVoice-1.5B"}
+
+
+def first_chunk_words(model: str) -> int | None:
+    """Size of the short first part for this model, or None for full-size parts."""
+    return (cfg.FIRST_CHUNK_WORDS or None) if model in _FASTER_THAN_SPEECH else None
 
 
 def estimate_generation_time(text: str, model: str) -> float:
@@ -51,13 +64,43 @@ def estimate_generation_time(text: str, model: str) -> float:
     return len(text) * rate + _OVERHEAD_SECS
 
 
-def format_for_vibevoice(chunk: list[dict], host_a_name: str | None = None) -> str:
+class GeneratedAudio(NamedTuple):
+    filename: str
+    # Line index → second at which it starts. Lines without a known start are missing.
+    line_starts: dict[int, float] = {}
+
+    def transcript(self, lines: list[dict]) -> list[dict]:
+        """The lines for the client, with `start` where it is known."""
+        return [
+            {**line, "start": self.line_starts[i]} if i in self.line_starts else line
+            for i, line in enumerate(lines)
+        ]
+
+
+def _tagged_lines(chunk: list[dict], host_a_name: str | None) -> list[tuple[str, str]]:
     host_a = host_a_name or cfg.HOST_A_NAME
-    lines = []
-    for turn in chunk:
-        tag = "[1]:" if turn["speaker"] == host_a else "[2]:"
-        lines.append(f"{tag} {turn['text']}")
-    return "\n".join(lines)
+    return [
+        # The node would turn [pause] into silence and split the turn there.
+        ("[1]:" if line["speaker"] == host_a else "[2]:", re.sub(r"\[pause(:\d+)?\]", " ", line["text"]).strip())
+        for line in chunk
+    ]
+
+
+def format_for_vibevoice(chunk: list[dict], host_a_name: str | None = None) -> str:
+    return "\n".join(f"{tag} {text}" for tag, text in _tagged_lines(chunk, host_a_name))
+
+
+def turn_first_lines(chunk: list[dict], host_a_name: str | None = None) -> list[int]:
+    """Index of the line each of the node's turns begins with.
+
+    The node speaks consecutive lines of one speaker as one turn and skips empty lines."""
+    first, previous = [], None
+    for i, (tag, text) in enumerate(_tagged_lines(chunk, host_a_name)):
+        if text:
+            if tag != previous:
+                first.append(i)
+            previous = tag
+    return first
 
 
 def resolve_preset(preset: str | None) -> tuple[str, str]:
@@ -86,15 +129,18 @@ async def generate_audio(
     seed: int | None = None,
     model: str | None = None,
     quantize_llm: str | None = None,
-    session_id: str | None = None,
     on_progress: ProgressCallback = None,
     host_a_name: str | None = None,
-) -> str:
+    on_audio: AudioCallback = None,
+) -> GeneratedAudio:
     """Generate audio for a script chunk via ComfyUI VibeVoice.
 
-    Returns the output filename (available at ComfyUI's output dir).
+    Returns the output filename (available at ComfyUI's output dir) and, if ComfyUI
+    has the streaming node, when each speaker turn starts.
     model/quantize_llm can be passed directly or resolved from a preset.
     on_progress(elapsed, estimated_total) is called periodically during generation.
+    on_audio gets the audio while it is generated, if ComfyUI has the streaming node.
+    Cancelling the calling task also takes the prompt out of ComfyUI.
     """
     seed = seed or cfg.VOICE_SEED_A
     model = model or cfg.CHUNK_MODEL
@@ -102,27 +148,43 @@ async def generate_audio(
     text = format_for_vibevoice(chunk, host_a_name=host_a_name)
     estimated_secs = estimate_generation_time(text, model)
 
-    workflow = _build_workflow(text, seed, model, quantize_llm)
+    first_lines = turn_first_lines(chunk, host_a_name)
+    line_starts: dict[int, float] = {}
 
+    async def receive_audio(message: dict) -> None:
+        starts = {
+            first_lines[t["turn"]]: t["start"]
+            for t in message.get("turns", []) if t["turn"] < len(first_lines)
+        }
+        line_starts.update(starts)
+        if on_audio:
+            await on_audio(message, starts)
+
+    workflow = _build_workflow(text, seed, model, quantize_llm, node=await _speech_node())
+
+    # ComfyUI sends the prompt's messages only to this client. One id per prompt:
+    # ComfyUI drops the newer of two sockets that share an id when the older closes.
+    client_id = f"podcastd-{uuid.uuid4().hex}"
     # Connect WS BEFORE posting workflow to avoid missing completion events
-    ws_url = cfg.COMFYUI_BASE_URL.replace("http://", "ws://").replace("https://", "wss://") + "/ws?clientId=podcastd"
+    ws_url = cfg.COMFYUI_BASE_URL.replace("http://", "ws://").replace("https://", "wss://") + f"/ws?clientId={client_id}"
     try:
         ws = await websockets.connect(ws_url, open_timeout=10)
     except Exception as e:
         log.warning("Could not open ComfyUI WS (%s), will use polling", e)
         ws = None
 
-    prompt_id = await _post_workflow(workflow)
-
-    # Track prompt for cleanup on session cancel
-    if session_id:
-        active_prompts.setdefault(session_id, set()).add(prompt_id)
-
+    # Our own id, so the prompt can be cancelled even while it is being posted.
+    prompt_id = str(uuid.uuid4())
+    finished = False
     try:
-        filename = await _wait_for_completion(prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs)
+        await _post_workflow(workflow, prompt_id, client_id)
+        filename = await _wait_for_completion(
+            prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs, on_audio=receive_audio,
+        )
+        finished = True
     finally:
-        if session_id:
-            active_prompts.get(session_id, set()).discard(prompt_id)
+        if not finished:
+            await _cancel_prompt(prompt_id)
         if ws:
             await ws.close()
 
@@ -130,41 +192,22 @@ async def generate_audio(
     mp3_filename = await _convert_to_mp3(filename)
 
     log.info("Audio generated: %s (seed=%d, model=%s)", mp3_filename, seed, model)
-    return mp3_filename
+    return GeneratedAudio(mp3_filename, line_starts)
 
 
-async def interrupt_comfyui() -> None:
-    """Interrupt the currently running ComfyUI job immediately.
+async def _cancel_prompt(prompt_id: str) -> None:
+    """Take one prompt out of ComfyUI, queued or running.
 
-    POST /interrupt stops whatever is on the GPU right now.
-    Use this when a user interrupt arrives to free the GPU fast.
-    """
+    Always names the prompt: a bare /interrupt would stop whatever runs, which
+    may be another session's podcast or someone's image job."""
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt")
-        log.info("Sent /interrupt to ComfyUI")
+            # Queue first: a prompt that starts in between is caught by /interrupt.
+            await client.post(f"{cfg.COMFYUI_BASE_URL}/queue", json={"delete": [prompt_id]})
+            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt", json={"prompt_id": prompt_id})
+        log.info("Cancelled ComfyUI prompt %s", prompt_id)
     except Exception:
-        log.exception("Failed to interrupt ComfyUI")
-
-
-async def cancel_session_prompts(session_id: str) -> None:
-    """Cancel all queued/running ComfyUI prompts for a session."""
-    prompt_ids = active_prompts.pop(session_id, set())
-    if not prompt_ids:
-        return
-
-    log.info("Cancelling %d ComfyUI prompts for session %s", len(prompt_ids), session_id)
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            # Delete queued prompts
-            await client.post(
-                f"{cfg.COMFYUI_BASE_URL}/queue",
-                json={"delete": list(prompt_ids)},
-            )
-            # Interrupt currently running prompt (if it belongs to this session)
-            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt")
-    except Exception:
-        log.exception("Failed to cancel ComfyUI prompts")
+        log.exception("Failed to cancel ComfyUI prompt %s", prompt_id)
 
 
 async def _convert_to_mp3(wav_filename: str, bitrate: str = "128k") -> str:
@@ -215,13 +258,37 @@ async def _convert_to_mp3(wav_filename: str, bitrate: str = "128k") -> str:
         return wav_filename
 
 
-def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full precision") -> dict:
+STREAMING_NODE = "MurmurVibeVoiceStream"  # comfyui/murmur-vibevoice-stream in this repo
+PLAIN_NODE = "VibeVoiceMultipleSpeakersNode"
+_streaming_node_seen = False
+
+
+async def _speech_node() -> str:
+    """The streaming node if ComfyUI has it, else Enemyx's plain one.
+
+    Never both at once: each holds its own copy of the model on the GPU."""
+    global _streaming_node_seen
+    if not _streaming_node_seen:
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(f"{cfg.COMFYUI_BASE_URL}/object_info/{STREAMING_NODE}")
+            _streaming_node_seen = resp.status_code == 200 and STREAMING_NODE in resp.json()
+        except Exception as e:
+            log.warning("Could not ask ComfyUI for the streaming node (%s)", e)
+        if not _streaming_node_seen:
+            log.info("ComfyUI has no %s node: audio won't be streamed", STREAMING_NODE)
+    return STREAMING_NODE if _streaming_node_seen else PLAIN_NODE
+
+
+def _build_workflow(
+    text: str, seed: int, model: str, quantize_llm: str = "full precision", node: str = PLAIN_NODE,
+) -> dict:
     """Build the ComfyUI API workflow payload.
 
     Nodes:
       3 → LoadAudio (speaker 1 voice reference)
       4 → LoadAudio (speaker 2 voice reference)
-      1 → VibeVoiceMultipleSpeakersNode (voice-cloned from reference samples)
+      1 → `node` (voice-cloned from reference samples)
       2 → SaveAudio
     """
     ref1, ref2 = get_voice_refs()
@@ -241,14 +308,14 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
                 },
             },
             "1": {
-                "class_type": "VibeVoiceMultipleSpeakersNode",
+                "class_type": node,
                 "inputs": {
                     "text": text,
                     "model": model,
                     "attention_type": "auto",
                     "quantize_llm": quantize_llm,
                     "free_memory_after_generate": False,
-                    "diffusion_steps": 20,
+                    "diffusion_steps": cfg.DIFFUSION_STEPS,
                     "seed": seed,
                     "cfg_scale": 1.3,
                     "use_sampling": False,
@@ -267,20 +334,17 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
     }
 
 
-async def _post_workflow(workflow: dict) -> str:
+async def _post_workflow(workflow: dict, prompt_id: str, client_id: str) -> None:
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             f"{cfg.COMFYUI_BASE_URL}/prompt",
-            json=workflow,
+            json={**workflow, "prompt_id": prompt_id, "client_id": client_id},
         )
         if resp.status_code != 200:
             log.error("ComfyUI rejected workflow: %s", resp.text)
         resp.raise_for_status()
-        data = resp.json()
 
-    prompt_id = data["prompt_id"]
     log.info("Queued ComfyUI prompt: %s", prompt_id)
-    return prompt_id
 
 
 async def _wait_for_completion(
@@ -289,6 +353,7 @@ async def _wait_for_completion(
     timeout: float = 300,
     on_progress: ProgressCallback = None,
     estimated_secs: float = 30,
+    on_audio: Callable[[dict], Awaitable[None]] | None = None,
 ) -> str:
     """Monitor ComfyUI via WebSocket for real-time progress. Returns output filename.
 
@@ -296,7 +361,9 @@ async def _wait_for_completion(
     """
     if ws:
         try:
-            return await _ws_wait_for_completion(prompt_id, ws, timeout, on_progress, estimated_secs)
+            return await _ws_wait_for_completion(prompt_id, ws, timeout, on_progress, estimated_secs, on_audio)
+        except ComfyJobFailed:
+            raise
         except Exception as ws_err:
             log.warning("ComfyUI WS monitor failed (%s), falling back to polling", ws_err)
     return await _poll_until_complete(prompt_id, timeout)
@@ -308,6 +375,7 @@ async def _ws_wait_for_completion(
     timeout: float,
     on_progress: ProgressCallback,
     estimated_secs: float = 30,
+    on_audio: Callable[[dict], Awaitable[None]] | None = None,
 ) -> str:
     """Listen on pre-connected ComfyUI WebSocket for progress and completion events.
 
@@ -334,19 +402,9 @@ async def _ws_wait_for_completion(
             if data.get("prompt_id") != prompt_id:
                 continue
 
-            if msg_type == "progress_state":
-                nodes = data.get("nodes", {})
-                all_finished = nodes and all(
-                    n.get("state") == "finished" for n in nodes.values()
-                )
-                if all_finished:
-                    log.info("All nodes finished for prompt %s", prompt_id)
-                    try:
-                        result.append(await _fetch_output(prompt_id))
-                    except Exception as e:
-                        error.append(e)
-                    done.set()
-                    return
+            if msg_type == "murmur.vibevoice.audio":
+                if on_audio:
+                    await on_audio(data)
 
             elif msg_type == "progress":
                 # Legacy ComfyUI progress with step/max
@@ -354,9 +412,8 @@ async def _ws_wait_for_completion(
                 if on_progress:
                     on_progress(elapsed, estimated_secs)
 
-            elif msg_type in ("executed", "executing") and (
-                msg_type == "executed" or data.get("node") is None
-            ):
+            elif msg_type == "executing" and data.get("node") is None:
+                # Sent once per prompt, after its history entry is written.
                 try:
                     result.append(await _fetch_output(prompt_id))
                 except Exception as e:
@@ -365,9 +422,14 @@ async def _ws_wait_for_completion(
                 return
 
             elif msg_type == "execution_error":
-                error.append(RuntimeError(
+                error.append(ComfyJobFailed(
                     f"ComfyUI prompt {prompt_id} failed: {data.get('exception_message', 'unknown error')}"
                 ))
+                done.set()
+                return
+
+            elif msg_type == "execution_interrupted":
+                error.append(ComfyJobFailed(f"ComfyUI prompt {prompt_id} was interrupted"))
                 done.set()
                 return
 

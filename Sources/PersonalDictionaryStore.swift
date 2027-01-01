@@ -13,6 +13,10 @@ final class PersonalDictionaryStore: ObservableObject {
         let from: String
         let to: String
         let appName: String?
+        /// Where it was learned: "History", a file name, "Claude Code"; nil for a correction seen after pasting.
+        var source: String? = nil
+        /// What the word is, as the LLM described it.
+        var context: String? = nil
     }
 
     private struct File: Codable {
@@ -91,15 +95,57 @@ final class PersonalDictionaryStore: ObservableObject {
         return fresh
     }
 
+    /// Offers the misheard spellings of learned terms; returns the new suggestions. A term
+    /// without misheard spellings teaches nothing to correct and is left out.
+    @discardableResult
+    func offer(_ terms: [DictionaryCSV.Term], source: String) -> [Suggestion] {
+        let taken = Set(entries.filter { $0.kind == .word && !$0.spoken.isEmpty }.map { DictionaryCSV.key($0.spoken) })
+        let known = Set(entries.map { Self.key($0.spoken, $0.written) })
+            .union(suggestions.map { Self.key($0.from, $0.to) }).union(dismissed)
+        var fresh: [Suggestion] = []
+        for term in terms {
+            for variant in term.soundsLike where !taken.contains(DictionaryCSV.key(variant))
+                && DictionaryCSV.key(variant) != DictionaryCSV.key(term.term)
+                && !known.contains(Self.key(variant, term.term))
+                && !fresh.contains(where: { DictionaryCSV.key($0.from) == DictionaryCSV.key(variant) }) {
+                fresh.append(Suggestion(from: variant, to: term.term, appName: nil, source: source,
+                                        context: term.context.isEmpty ? nil : term.context))
+            }
+        }
+        if !fresh.isEmpty { suggestions.append(contentsOf: fresh) }
+        return fresh
+    }
+
     func accept(_ s: Suggestion) {
-        suggestions.removeAll { $0.id == s.id }
-        entries.append(DictionaryEntry(kind: .word, spoken: s.from, written: s.to))
+        acceptAll([s])
+    }
+
+    /// Adds the suggestions as Words, merged into words already there (as an import does).
+    func acceptAll(_ list: [Suggestion]) {
+        let ids = Set(list.map(\.id))
+        let terms = list.map { DictionaryCSV.Term(term: $0.to, soundsLike: [$0.from], context: $0.context ?? "") }
+        let merged = DictionaryCSV.merge(terms, into: entries).entries
+        suggestions.removeAll { ids.contains($0.id) }
+        entries = merged
     }
 
     func dismiss(_ s: Suggestion) {
-        suggestions.removeAll { $0.id == s.id }
-        dismissed.insert(Self.key(s.from, s.to))
+        dismissAll([s])
+    }
+
+    func dismissAll(_ list: [Suggestion]) {
+        let ids = Set(list.map(\.id))
+        suggestions.removeAll { ids.contains($0.id) }
+        dismissed.formUnion(list.map { Self.key($0.from, $0.to) })
         save()
+    }
+
+    /// Replaces the Words with `words` and keeps a copy of the file as it was.
+    func replaceWords(with words: [DictionaryEntry]) {
+        let backup = Self.fileURL.deletingLastPathComponent()
+            .appendingPathComponent("dictionary-backup-\(Int(Date().timeIntervalSince1970)).json")
+        try? FileManager.default.copyItem(at: Self.fileURL, to: backup)
+        entries = entries.filter { $0.kind != .word } + words
     }
 }
 

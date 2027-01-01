@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
-from audio_generator import ProgressCallback, generate_audio, resolve_preset
+from audio_generator import generate_audio, GeneratedAudio, ProgressCallback, resolve_preset
+from audio_stream import AudioCallback
 from chunk_manager import split_into_chunks
 from script_generator import sanitize_dialogue
 from config import cfg
@@ -22,10 +24,12 @@ async def handle_interrupt(
     question: str,
     on_progress: ProgressCallback = None,
     on_llm_progress: LLMProgressCallback = None,
-) -> tuple[str, list[dict]]:
+    audio_relay: Callable[[list[dict]], AudioCallback] | None = None,
+) -> tuple[GeneratedAudio, list[dict]]:
     """Process a user interrupt.
 
-    Returns (audio_filename, interrupt_response_lines).
+    Returns (audio, interrupt_response_lines).
+    audio_relay(lines) gives the callback that streams the answer's audio.
     Also mutates session: splices revised script into remaining chunks.
     """
     session.state = SessionState.INTERRUPTED
@@ -71,14 +75,14 @@ async def handle_interrupt(
 
     # Generate audio using the same model the user selected for this session
     interrupt_model, interrupt_quantize = resolve_preset(session.model_preset)
-    audio_file = await generate_audio(
+    audio = await generate_audio(
         interrupt_lines,
         seed=cfg.VOICE_SEED_A,
         model=interrupt_model,
         quantize_llm=interrupt_quantize,
-        session_id=session.session_id,
         on_progress=on_progress,
         host_a_name=getattr(session, "host_a_name", None),
+        on_audio=audio_relay(interrupt_lines) if audio_relay else None,
     )
 
     # Splice revised script into remaining chunks.
@@ -97,7 +101,7 @@ async def handle_interrupt(
     session.interrupt_history[-1]["response"] = interrupt_lines
     session.state = SessionState.INTERRUPT_READY
 
-    return audio_file, interrupt_lines
+    return audio, interrupt_lines
 
 
 def _parse_interrupt_response(raw: str) -> dict:

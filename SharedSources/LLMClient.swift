@@ -1,12 +1,49 @@
 import Foundation
 import SharedModels
 
-// MARK: - OpenAI-Compatible LLM Chat Client
+// MARK: - LLM Chat Client
 
-/// Chat client speaking the OpenAI protocol (`/v1/chat/completions`, `/v1/models`).
-/// Works with any OpenAI-compatible server — Ollama, oMLX, LM Studio, llama.cpp, …
+/// Where chats go: an OpenAI-compatible server (Ollama, oMLX, LM Studio, llama.cpp, …) or Claude
+/// through the Anthropic API.
+public enum LLMProvider: String, CaseIterable, Sendable {
+    case server
+    case claude
+
+    public static let defaultsKey = "llm.provider"
+    public static var current: LLMProvider {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(LLMProvider.init) ?? .server
+    }
+}
+
+/// Chat client for the configured provider. The OpenAI protocol (`/v1/chat/completions`,
+/// `/v1/models`) for a server; the Messages API (`/v1/messages`) for Claude.
 public class LLMClient {
     private let urlSession: URLSession
+    private let provider: LLMProvider
+
+    // MARK: Claude settings
+
+    public static let claudeAPIKeyKey = "llm.claudeAPIKey"
+    public static let claudeModelKey = "llm.claudeModel"
+    public static let defaultClaudeModel = "claude-haiku-5-5"
+    static let claudeBaseURL = "https://api.anthropic.com"
+    static let anthropicVersion = "2026-10-21"
+
+    public static func resolveClaudeAPIKey() -> String? {
+        if let key = SecretsStore.get(claudeAPIKeyKey), !key.isEmpty { return key }
+        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !env.isEmpty { return env }
+        return nil
+    }
+
+    /// True when chats can go to Claude: an API key is set.
+    public static var isClaudeConfigured: Bool { resolveClaudeAPIKey() != nil }
+
+    private var claudeModel: String {
+        // A mode's own model names a server model unless it is a Claude one.
+        if let modelOverride, modelOverride.hasPrefix("claude-") { return modelOverride }
+        let chosen = UserDefaults.standard.string(forKey: Self.claudeModelKey) ?? ""
+        return chosen.isEmpty ? Self.defaultClaudeModel : chosen
+    }
 
     private var baseURL: String {
         UserDefaults.standard.string(forKey: "readAloud.ollamaURL") ?? "http://localhost:11434"
@@ -51,9 +88,11 @@ public class LLMClient {
         return nil
     }
 
-    public init(model: String? = nil) {
+    /// - Parameter provider: nil follows Settings → Accounts.
+    public init(model: String? = nil, provider: LLMProvider? = nil) {
         let trimmed = model?.trimmingCharacters(in: .whitespaces)
         modelOverride = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        self.provider = provider ?? .current
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
         urlSession = URLSession(configuration: config)
@@ -61,8 +100,16 @@ public class LLMClient {
 
     // MARK: - Streaming Chat
 
-    /// Stream a chat completion from the LLM server. Yields content tokens.
-    public func streamChat(system: String, user: String) -> AsyncThrowingStream<String, Error> {
+    /// Stream a chat completion from the LLM. Yields content tokens.
+    /// - Parameter maxTokens: the longest answer; long extractions need more than a cleanup.
+    public func streamChat(system: String, user: String, maxTokens: Int = 2048) -> AsyncThrowingStream<String, Error> {
+        switch provider {
+        case .claude: return streamClaude(system: system, user: user, maxTokens: maxTokens).reportingHealth()
+        case .server: return streamServer(system: system, user: user, maxTokens: maxTokens).reportingHealth()
+        }
+    }
+
+    private func streamServer(system: String, user: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             // Hold the task so the consumer breaking out of the for-await
             // actually stops the request. An unstructured Task does not
@@ -97,7 +144,7 @@ public class LLMClient {
                         ],
                         "stream": true,
                         "temperature": 0.7,
-                        "max_tokens": 2048
+                        "max_tokens": maxTokens
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -163,7 +210,104 @@ public class LLMClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-        .reportingHealth()
+    }
+
+    /// The Messages API with server-sent events: text arrives in `content_block_delta` events
+    /// whose delta is a `text_delta`; thinking and other blocks are skipped.
+    private func streamClaude(system: String, user: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
+        let model = claudeModel
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard let apiKey = Self.resolveClaudeAPIKey() else {
+                        continuation.finish(throwing: LLMClientError.noClaudeKey)
+                        return
+                    }
+                    var request = URLRequest(url: URL(string: "\(Self.claudeBaseURL)/v1/messages")!)
+                    request.httpMethod = "POST"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+                    request.setValue(Self.anthropicVersion, forHTTPHeaderField: "anthropic-version")
+                    let payload: [String: Any] = [
+                        "model": model,
+                        "max_tokens": maxTokens,
+                        "system": system,
+                        "messages": [["role": "user", "content": user]],
+                        "stream": true,
+                        // Cleanups and extractions need little reasoning; low effort answers fastest.
+                        "output_config": ["effort": "low"],
+                    ]
+                    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+                    let (bytes, response) = try await urlSession.bytes(for: request)
+                    guard let httpResponse = response as? HTTPURLResponse else {
+                        continuation.finish(throwing: LLMClientError.connectionFailed)
+                        return
+                    }
+                    guard httpResponse.statusCode != 401 && httpResponse.statusCode != 403 else {
+                        continuation.finish(throwing: LLMClientError.authenticationFailed(httpResponse.statusCode))
+                        return
+                    }
+                    guard httpResponse.statusCode == 200 else {
+                        var body = Data()
+                        for try await byte in bytes {
+                            body.append(byte)
+                            if body.count >= 2000 { break }
+                        }
+                        continuation.finish(throwing: LLMClientError.server(
+                            httpResponse.statusCode, Self.errorMessage(in: body), model: model))
+                        return
+                    }
+
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        guard line.hasPrefix("data:"),
+                              let data = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces).data(using: .utf8),
+                              let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                        switch event["type"] as? String {
+                        case "content_block_delta":
+                            if let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
+                               let text = delta["text"] as? String, !text.isEmpty {
+                                continuation.yield(text)
+                            }
+                        case "error":
+                            let message = (event["error"] as? [String: Any])?["message"] as? String
+                            continuation.finish(throwing: LLMClientError.server(500, message, model: model))
+                            return
+                        case "message_stop":
+                            continuation.finish()
+                            return
+                        default:
+                            continue
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch let error as URLError where error.code == .cannotConnectToHost || error.code == .cannotFindHost || error.code == .notConnectedToInternet {
+                    continuation.finish(throwing: LLMClientError.connectionFailed)
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// The Claude models the API key can use, newest first.
+    public static func fetchClaudeModels(apiKey: String? = nil) async throws -> [String] {
+        guard let key = apiKey ?? resolveClaudeAPIKey() else { throw LLMClientError.noClaudeKey }
+        var request = URLRequest(url: URL(string: "\(claudeBaseURL)/v1/models?limit=100")!)
+        request.setValue(key, forHTTPHeaderField: "x-api-key")
+        request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            if status == 401 || status == 403 { throw LLMClientError.authenticationFailed(status) }
+            throw LLMClientError.server(status, errorMessage(in: data), model: "")
+        }
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (json?["data"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
     }
 
     /// Posted after each chat: `didFail` carries the reason in `userInfo["message"]`.
@@ -182,9 +326,9 @@ public class LLMClient {
     }
 
     /// Non-streaming chat for simple queries (e.g. affirmative check).
-    public func chat(system: String, user: String) async throws -> String {
+    public func chat(system: String, user: String, maxTokens: Int = 2048) async throws -> String {
         var result = ""
-        for try await token in streamChat(system: system, user: user) {
+        for try await token in streamChat(system: system, user: user, maxTokens: maxTokens) {
             result += token
         }
         return Self.stripThinkBlocks(result)
@@ -311,6 +455,7 @@ public enum LLMClientError: LocalizedError {
     case authenticationFailed(Int)
     case noModel
     case invalidURL(String)
+    case noClaudeKey
 
     public var errorDescription: String? {
         switch self {
@@ -326,6 +471,8 @@ public enum LLMClientError: LocalizedError {
             return "No LLM model is chosen. Pick one in Settings → Accounts."
         case .invalidURL(let base):
             return "LLM server URL is not valid: \(base). Check Settings → Accounts."
+        case .noClaudeKey:
+            return "No Anthropic API key is set. Add one in Settings → Accounts."
         }
     }
 }

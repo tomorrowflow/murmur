@@ -76,7 +76,6 @@ async def handle_interrupt(
         seed=cfg.VOICE_SEED_A,
         model=interrupt_model,
         quantize_llm=interrupt_quantize,
-        session_id=session.session_id,
         on_progress=on_progress,
         host_a_name=getattr(session, "host_a_name", None),
     )

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,8 +17,10 @@ ProgressCallback = Callable[[float, float], None] | None
 
 log = logging.getLogger(__name__)
 
-# Track in-flight ComfyUI prompt IDs per session for cleanup
-active_prompts: dict[str, set[str]] = {}  # session_id → {prompt_id, ...}
+
+class ComfyJobFailed(RuntimeError):
+    """ComfyUI reported that the prompt failed or was interrupted."""
+
 
 # Client preset key → (comfyui_model_dir, quantize_llm)
 # All models use "full precision" for quantize_llm since they are either
@@ -94,7 +96,6 @@ async def generate_audio(
     seed: int | None = None,
     model: str | None = None,
     quantize_llm: str | None = None,
-    session_id: str | None = None,
     on_progress: ProgressCallback = None,
     host_a_name: str | None = None,
 ) -> str:
@@ -103,6 +104,7 @@ async def generate_audio(
     Returns the output filename (available at ComfyUI's output dir).
     model/quantize_llm can be passed directly or resolved from a preset.
     on_progress(elapsed, estimated_total) is called periodically during generation.
+    Cancelling the calling task also takes the prompt out of ComfyUI.
     """
     seed = seed or cfg.VOICE_SEED_A
     model = model or cfg.CHUNK_MODEL
@@ -120,17 +122,16 @@ async def generate_audio(
         log.warning("Could not open ComfyUI WS (%s), will use polling", e)
         ws = None
 
-    prompt_id = await _post_workflow(workflow)
-
-    # Track prompt for cleanup on session cancel
-    if session_id:
-        active_prompts.setdefault(session_id, set()).add(prompt_id)
-
+    # Our own id, so the prompt can be cancelled even while it is being posted.
+    prompt_id = str(uuid.uuid4())
+    finished = False
     try:
+        await _post_workflow(workflow, prompt_id)
         filename = await _wait_for_completion(prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs)
+        finished = True
     finally:
-        if session_id:
-            active_prompts.get(session_id, set()).discard(prompt_id)
+        if not finished:
+            await _cancel_prompt(prompt_id)
         if ws:
             await ws.close()
 
@@ -141,38 +142,19 @@ async def generate_audio(
     return mp3_filename
 
 
-async def interrupt_comfyui() -> None:
-    """Interrupt the currently running ComfyUI job immediately.
+async def _cancel_prompt(prompt_id: str) -> None:
+    """Take one prompt out of ComfyUI, queued or running.
 
-    POST /interrupt stops whatever is on the GPU right now.
-    Use this when a user interrupt arrives to free the GPU fast.
-    """
+    Always names the prompt: a bare /interrupt would stop whatever runs, which
+    may be another session's podcast or someone's image job."""
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt")
-        log.info("Sent /interrupt to ComfyUI")
+            # Queue first: a prompt that starts in between is caught by /interrupt.
+            await client.post(f"{cfg.COMFYUI_BASE_URL}/queue", json={"delete": [prompt_id]})
+            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt", json={"prompt_id": prompt_id})
+        log.info("Cancelled ComfyUI prompt %s", prompt_id)
     except Exception:
-        log.exception("Failed to interrupt ComfyUI")
-
-
-async def cancel_session_prompts(session_id: str) -> None:
-    """Cancel all queued/running ComfyUI prompts for a session."""
-    prompt_ids = active_prompts.pop(session_id, set())
-    if not prompt_ids:
-        return
-
-    log.info("Cancelling %d ComfyUI prompts for session %s", len(prompt_ids), session_id)
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            # Delete queued prompts
-            await client.post(
-                f"{cfg.COMFYUI_BASE_URL}/queue",
-                json={"delete": list(prompt_ids)},
-            )
-            # Interrupt currently running prompt (if it belongs to this session)
-            await client.post(f"{cfg.COMFYUI_BASE_URL}/interrupt")
-    except Exception:
-        log.exception("Failed to cancel ComfyUI prompts")
+        log.exception("Failed to cancel ComfyUI prompt %s", prompt_id)
 
 
 async def _convert_to_mp3(wav_filename: str, bitrate: str = "128k") -> str:
@@ -275,20 +257,17 @@ def _build_workflow(text: str, seed: int, model: str, quantize_llm: str = "full 
     }
 
 
-async def _post_workflow(workflow: dict) -> str:
+async def _post_workflow(workflow: dict, prompt_id: str) -> None:
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             f"{cfg.COMFYUI_BASE_URL}/prompt",
-            json=workflow,
+            json={**workflow, "prompt_id": prompt_id},
         )
         if resp.status_code != 200:
             log.error("ComfyUI rejected workflow: %s", resp.text)
         resp.raise_for_status()
-        data = resp.json()
 
-    prompt_id = data["prompt_id"]
     log.info("Queued ComfyUI prompt: %s", prompt_id)
-    return prompt_id
 
 
 async def _wait_for_completion(
@@ -305,6 +284,8 @@ async def _wait_for_completion(
     if ws:
         try:
             return await _ws_wait_for_completion(prompt_id, ws, timeout, on_progress, estimated_secs)
+        except ComfyJobFailed:
+            raise
         except Exception as ws_err:
             log.warning("ComfyUI WS monitor failed (%s), falling back to polling", ws_err)
     return await _poll_until_complete(prompt_id, timeout)
@@ -373,9 +354,14 @@ async def _ws_wait_for_completion(
                 return
 
             elif msg_type == "execution_error":
-                error.append(RuntimeError(
+                error.append(ComfyJobFailed(
                     f"ComfyUI prompt {prompt_id} failed: {data.get('exception_message', 'unknown error')}"
                 ))
+                done.set()
+                return
+
+            elif msg_type == "execution_interrupted":
+                error.append(ComfyJobFailed(f"ComfyUI prompt {prompt_id} was interrupted"))
                 done.set()
                 return
 

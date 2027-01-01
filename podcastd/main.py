@@ -10,7 +10,7 @@ import websockets
 
 from aiohttp import web
 
-from audio_generator import cancel_session_prompts, first_chunk_words, generate_audio, interrupt_comfyui, resolve_preset
+from audio_generator import first_chunk_words, generate_audio, resolve_preset
 from chunk_manager import split_into_chunks
 from config import cfg
 from ingest import ingest_email, ingest_pdf, ingest_url
@@ -371,7 +371,7 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         async with gpu_lock:
             audio_file = await generate_audio(
                 session.chunks[0], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=session.session_id,
+                quantize_llm=chunk_quantize,
                 on_progress=progress_cb, host_a_name=host_a_name,
             )
         session.chunk_audio_files[0] = audio_file
@@ -451,7 +451,7 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                         return
                     audio_file = await generate_audio(
                         session.chunks[idx], model=chunk_model,
-                        quantize_llm=chunk_quantize, session_id=sid,
+                        quantize_llm=chunk_quantize,
                         on_progress=progress_cb,
                         host_a_name=getattr(session, "host_a_name", None),
                     )
@@ -544,7 +544,7 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
                 return  # session gone while waiting for lock
             audio_file = await generate_audio(
                 session.chunks[next_idx], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=sid,
+                quantize_llm=chunk_quantize,
                 on_progress=progress_cb,
                 host_a_name=getattr(session, "host_a_name", None),
             )
@@ -571,10 +571,6 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
 
 async def _handle_interrupt(websocket, session: PodcastSession, question: str) -> None:
     """Handle interrupt — runs as a background task so message loop stays free."""
-    # Delete all queued ComfyUI prompts and kill the running one.
-    # cancel_session_prompts does both /queue delete + /interrupt.
-    await cancel_session_prompts(session.session_id)
-
     if not await _safe_send(websocket, {
         "type": "INTERRUPT_PROCESSING",
         "session_id": session.session_id,
@@ -716,7 +712,7 @@ async def _prefetch_chunk(session: PodcastSession, chunk_idx: int) -> None:
                 return  # session gone while waiting for lock
             audio_file = await generate_audio(
                 session.chunks[chunk_idx], model=chunk_model,
-                quantize_llm=chunk_quantize, session_id=session.session_id,
+                quantize_llm=chunk_quantize,
                 host_a_name=getattr(session, "host_a_name", None),
             )
         session.chunk_audio_files[chunk_idx] = audio_file
@@ -744,11 +740,9 @@ def _cleanup_session(session_id: str) -> None:
     session = sessions.pop(session_id, None)
     chunk_delivery_active.discard(session_id)
     stream_active.discard(session_id)
+    # Cancelling a task also takes its prompt out of ComfyUI (generate_audio).
     _cancel_prefetches(session_id)
     _cancel_work_tasks(session_id)
-    # Cancel queued prompts AND interrupt the currently running GPU job
-    asyncio.create_task(cancel_session_prompts(session_id))
-    asyncio.create_task(interrupt_comfyui())
     if session:
         log.info("Cleaned up session %s", session_id)
 

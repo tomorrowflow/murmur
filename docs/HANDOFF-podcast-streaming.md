@@ -1,4 +1,4 @@
-# Handoff: play streamed podcast audio in Murmur (Mac)
+# Handoff: streamed podcast audio and exact highlighting in Murmur (Mac)
 
 Updated 2027-01-01 on the server. The server side is built; what is left is the Mac app.
 
@@ -6,6 +6,7 @@ Updated 2027-01-01 on the server. The server side is built; what is left is the 
 
 - podcastd uses 10 diffusion steps and a short first part that grows.
 - A cancelled podcast takes only its own job out of ComfyUI.
+- Every speaker turn comes with its exact start time, and a question can name the line it came at.
 - The node `comfyui/murmur-vibevoice-stream/` sends audio while VibeVoice generates it, and podcastd
   passes it on to clients that ask for it. Message format: [`PODCAST_SPEC.md`](PODCAST_SPEC.md) §3.2.2.
 
@@ -42,8 +43,33 @@ Things that are easy to miss:
   the same: skip the samples already played.
 - **Ignore `AUDIO_*` for parts while listening or waiting for an answer**, as `CHUNK_READY` is today.
   `chunk_index: null` is the answer itself; `INTERRUPT_READY` must not play it a second time.
-- **The transcript highlight needs the part's length**, which isn't known until `AUDIO_END`. Estimate
-  about 15 characters per second until then.
+
+## To do: highlight and scrolling like Read Aloud
+
+Today `scheduleLineAdvancement` guesses line times from character counts over the whole part and
+stretches them by 7 % (`lineAdvanceDelayFactor`). Measured on 8 parts, the highlight was typically 1.7 s off and up
+to 4.4 s, nearly always late. The server now sends exact times: `PODCAST_SPEC.md` §3.2.3.
+
+1. **Use the exact start of each turn**, from `line_starts` while streaming and from `start` in the
+   transcript otherwise. A turn starts 0.2–0.7 s before its first word.
+2. **Highlight sentence by sentence.** Split each line with the splitter the other overlays use and
+   spread the sentences over the turn by character count. A line without `start` belongs to the turn before it.
+   The turn ends at the next known start, or at the end of the part. While that isn't known yet, assume
+   about 15 characters per second.
+3. **Follow the playback position** (a timer of about 0.1 s) instead of scheduling one timer per line.
+   Pausing, buffering and resuming then need no special handling. Part 0 has 0.4 s of silence in front when
+   played from its MP3.
+4. **Match the look of Read Aloud and OpenClaw:** scroll the active sentence to `.center` (today `.top`),
+   highlight only the sentence, fade the ones already spoken. Keep the speaker name once per turn.
+5. Keep today's estimate, without the 7 %, for parts that have no start times at all.
+
+The timing (starts, sentences and position → active sentence) fits in `SharedSources/` with tests.
+
+## To do: questions at the exact turn
+
+Send `at_line` with `INTERRUPT`: the last line of the turn being spoken. Leave it out while an answer is
+playing. The server then treats the rest of the part as not yet heard. Cut the cached audio and
+transcript of that part where playback stopped, or replay and export repeat what comes again later.
 
 Put the sample buffering (order, start and resume thresholds, skipping) in `SharedSources/` so
 `swift test` can cover it. Build with `./build.sh`.

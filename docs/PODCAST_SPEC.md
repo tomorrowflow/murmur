@@ -142,7 +142,7 @@ All messages are JSON with a `type` field.
 |------|---------|---------|
 | `INGEST` | `{content_type, content, subject?, web_search?, model?, target_length?, stream_audio?}` | Start new session |
 | `NEXT_CHUNK` | `{session_id}` | Request next audio chunk |
-| `INTERRUPT` | `{session_id, question}` | User interrupted with voice question |
+| `INTERRUPT` | `{session_id, question, at_chunk_index?, at_line?}` | User interrupted with voice question |
 | `STOP` | `{session_id}` | End session, clean up audio files |
 | `PING` | `{}` | Keepalive |
 
@@ -256,11 +256,13 @@ being generated. Without the flag, or when ComfyUI lacks the node in
 | Type | Payload | Purpose |
 |------|---------|---------|
 | `AUDIO_START` | `{session_id, chunk_index, sample_rate, transcript}` | A part's first audio is about to follow |
-| `AUDIO_DATA` | `{session_id, chunk_index, seq, pcm}` | About 0.5 s of audio |
+| `AUDIO_DATA` | `{session_id, chunk_index, seq, pcm, line_starts?}` | About 0.5 s of audio |
 | `AUDIO_END` | `{session_id, chunk_index}` | All audio of this part was sent |
 
 - `pcm` is base64 of mono int16 little-endian samples at `sample_rate` (24000). `seq` counts up
   from 0 within a part.
+- `line_starts` is `[{"line": 2, "start": 18.933}]`: the transcript lines that begin in this piece, and
+  when, in seconds from the start of the part. Only present when a line begins.
 - `chunk_index` is `null` for the answer to an interrupt.
 - `CHUNK_READY` / `INTERRUPT_READY` with the finished MP3 follow about 0.5 s after `AUDIO_END`. The
   MP3 holds the same audio.
@@ -269,6 +271,19 @@ being generated. Without the flag, or when ComfyUI lacks the node in
   `RESUME_SESSION` or `STREAM_CHUNKS` an unfinished part is generated again from its beginning.
 - Parts already generated are sent as `CHUNK_READY` only.
 - A part cut off by `INTERRUPT` gets neither `AUDIO_END` nor `CHUNK_READY`.
+
+### 3.2.3 Line start times
+
+The `transcript` lines of `CHUNK_READY` and `INTERRUPT_READY` carry `"start"`, in seconds from the start
+of the part, also for clients that don't stream. The times are exact: VibeVoice speaks each speaker
+turn separately. A line has no `start` when:
+
+- it continues the same speaker's previous line (the two are spoken as one turn), or
+- ComfyUI lacks the streaming node, or answered from its cache. Then no line has one.
+
+`INTERRUPT` takes an optional `at_line`: the index of the last line the listener heard in the part
+`at_chunk_index`. Later lines of that part then count as not yet heard and go into the revised
+script. Without `at_line` the whole part counts as heard.
 
 ### 3.3 Session State Machine
 

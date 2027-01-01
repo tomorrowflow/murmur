@@ -47,8 +47,8 @@ class CancelTests(ComfyTestCase):
             await asyncio.sleep(0.05)
 
         comfy = await self.serve(quick)
-        name = await asyncio.wait_for(generate_audio(LINES), 5)
-        self.assertEqual(name, comfy.posted[0]["prompt_id"] + ".flac")
+        audio = await asyncio.wait_for(generate_audio(LINES), 5)
+        self.assertEqual(audio.filename, comfy.posted[0]["prompt_id"] + ".flac")
         self.assertEqual(comfy.calls, [])
 
     async def test_cancelling_stops_only_its_own_prompt(self):
@@ -102,6 +102,31 @@ class StreamTests(ComfyTestCase):
             {"type": "AUDIO_END", **part},
         ])
         self.assertEqual(comfy.posted[0]["prompt"]["1"]["class_type"], audio_generator.STREAMING_NODE)
+
+    async def test_maps_turns_to_transcript_lines(self):
+        async def two_turns(prompt_id, send):
+            await send("murmur.vibevoice.audio", seq=0, sample_rate=24000, pcm="A", turns=[{"turn": 0, "start": 0.0}])
+            await send("murmur.vibevoice.audio", seq=1, sample_rate=24000, pcm="B", turns=[{"turn": 1, "start": 7.25}])
+
+        await self.serve(two_turns, nodes=[audio_generator.STREAMING_NODE])
+        # Two lines of one speaker are one turn, so the second has no start of its own.
+        lines = [{"speaker": s, "text": "Hi."} for s in ("Alex", "Alex", "Jordan")]
+        sent = []
+
+        async def send(data):
+            sent.append(data)
+
+        audio = await asyncio.wait_for(generate_audio(lines, on_audio=relay(send, "s1", 0, lines)), 5)
+        self.assertEqual([d.get("line_starts") for d in sent if d["type"] == "AUDIO_DATA"],
+                         [[{"line": 0, "start": 0.0}], [{"line": 2, "start": 7.25}]])
+        self.assertEqual([t.get("start") for t in audio.transcript(lines)], [0.0, None, 7.25])
+        self.assertNotIn("start", lines[0])  # the script itself, which the LLM sees, stays clean
+
+    def test_turns_skip_empty_lines_and_ignore_pause_marks(self):
+        lines = [{"speaker": s, "text": t} for s, t in
+                 [("Alex", "One [pause:500] two."), ("Jordan", "[pause]"), ("Alex", "Three."), ("Jordan", "Four.")]]
+        self.assertEqual(audio_generator.turn_first_lines(lines), [0, 3])
+        self.assertNotIn("pause", audio_generator.format_for_vibevoice(lines))
 
     async def test_uses_the_plain_node_when_the_streaming_one_is_missing(self):
         async def silent(prompt_id, send):

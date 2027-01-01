@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-# Receives the node's "murmur.vibevoice.audio" messages, in order.
-AudioCallback = Callable[[dict], Awaitable[None]] | None
+# Receives the node's "murmur.vibevoice.audio" messages, in order, and the start
+# second of each transcript line that begins in that piece (line index → second).
+AudioCallback = Callable[[dict, dict[int, float]], Awaitable[None]] | None
 
 
 def relay(
@@ -19,7 +20,7 @@ def relay(
     """Return the callback for one part. `chunk_index` None is an interrupt answer."""
     part = {"session_id": session_id, "chunk_index": chunk_index}
 
-    async def on_audio(message: dict) -> None:
+    async def on_audio(message: dict, line_starts: dict[int, float]) -> None:
         if message.get("done"):
             await send({"type": "AUDIO_END", **part})
             return
@@ -29,6 +30,9 @@ def relay(
                 "sample_rate": message["sample_rate"],
                 "transcript": transcript,
             })
-        await send({"type": "AUDIO_DATA", **part, "seq": message["seq"], "pcm": message["pcm"]})
+        data = {"type": "AUDIO_DATA", **part, "seq": message["seq"], "pcm": message["pcm"]}
+        if line_starts:
+            data["line_starts"] = [{"line": i, "start": start} for i, start in line_starts.items()]
+        await send(data)
 
     return on_audio

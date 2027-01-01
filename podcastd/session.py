@@ -5,6 +5,8 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 
+from audio_generator import GeneratedAudio
+
 
 class SessionState(str, Enum):
     IDLE = "idle"
@@ -30,7 +32,7 @@ class PodcastSession:
     # Script
     original_script: list[dict] = field(default_factory=list)
     chunks: list[list[dict]] = field(default_factory=list)
-    chunk_audio_files: dict[int, str] = field(default_factory=dict)
+    chunk_audio_files: dict[int, GeneratedAudio] = field(default_factory=dict)
     # Last chunk the client confirmed it has started playing; drives interrupt slicing.
     current_chunk_index: int = 0
     # Highest chunk the server has pushed via CHUNK_READY (includes eager streaming).
@@ -66,6 +68,21 @@ class PodcastSession:
             self.delivered_chunk_indices.add(chunk_index)
         if chunk_index > self.current_chunk_index:
             self.current_chunk_index = chunk_index
+
+    def cut_current_chunk_after(self, line: int) -> None:
+        """The listener stopped the current chunk while `line` was spoken.
+
+        The lines after it become the next chunk, so they count as not yet heard.
+        The audio of the chunk no longer matches and is dropped with all later ones."""
+        index = self.current_chunk_index
+        unheard = self.chunks[index][line + 1:]
+        if not unheard:
+            return
+        self.chunks[index:index + 1] = [self.chunks[index][:line + 1], unheard]
+        if index in self.delivered_chunk_indices:
+            # The current chunk is the last one delivered, so its lines are at the end.
+            del self.delivered_lines[-len(unheard):]
+        self.chunk_audio_files = {i: a for i, a in self.chunk_audio_files.items() if i < index}
 
     def invalidate_after(self, index: int) -> None:
         """Drop delivered-line bookkeeping for chunks strictly greater than index.

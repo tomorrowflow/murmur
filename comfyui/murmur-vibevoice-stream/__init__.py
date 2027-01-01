@@ -6,9 +6,13 @@ runs, the client that queued the prompt gets these WebSocket messages:
 
     {"type": "murmur.vibevoice.audio", "data": {
         "prompt_id": str, "seq": int,        # counts up from 0
-        "sample_rate": 24000, "pcm": str}}   # base64, mono, int16 little-endian
+        "sample_rate": 24000, "pcm": str,    # base64, mono, int16 little-endian
+        "turns": [{"turn": int, "start": float}]}}  # only if a turn begins in this piece
     {"type": "murmur.vibevoice.audio", "data": {
         "prompt_id": str, "seq": int, "done": true}}
+
+`turn` counts speaker turns from 0, and `start` is its first sample in seconds from
+the beginning of the audio. Consecutive lines of one speaker are one turn.
 
 The pcm pieces joined together are exactly the audio the node returns. Nothing
 is sent when the prompt has no client_id, or when ComfyUI answers from its cache.
@@ -38,10 +42,18 @@ class Sender:
         self.seq = 0
         self.pending = []
         self.pending_samples = 0
+        self.pending_turns = []
+        self.turns = 0
+        self.total_samples = 0
+
+    def begin_turn(self):
+        self.pending_turns.append({"turn": self.turns, "start": round(self.total_samples / SAMPLE_RATE, 3)})
+        self.turns += 1
 
     def add(self, samples):
         self.pending.append(samples)
         self.pending_samples += samples.numel()
+        self.total_samples += samples.numel()
         if self.pending_samples >= GROUP_SAMPLES:
             self.flush()
 
@@ -49,8 +61,11 @@ class Sender:
         if not self.pending:
             return
         pcm = (torch.cat(self.pending).clamp(-1, 1) * 32767).round().to(torch.int16)
-        self.pending, self.pending_samples = [], 0
-        self._send(sample_rate=SAMPLE_RATE, pcm=base64.b64encode(pcm.numpy().astype("<i2").tobytes()).decode())
+        turns = {"turns": self.pending_turns} if self.pending_turns else {}
+        self.pending, self.pending_samples, self.pending_turns = [], 0, []
+        self._send(
+            sample_rate=SAMPLE_RATE, pcm=base64.b64encode(pcm.numpy().astype("<i2").tobytes()).decode(), **turns,
+        )
 
     def done(self):
         self.flush()
@@ -94,6 +109,8 @@ def _streaming_class():
         sender = None
 
         def _generate_with_vibevoice(self, *args, **kwargs):
+            if self.sender:
+                self.sender.begin_turn()
             generate = self.model.generate
             # Shadow the method for this one call, so the base node's own code runs unchanged.
             self.model.generate = functools.partial(generate, audio_streamer=Streamer(self.sender))

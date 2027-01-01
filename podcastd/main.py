@@ -262,15 +262,18 @@ async def ws_handler(websocket: websockets.WebSocketServerProtocol) -> None:
                     at_chunk_index = msg.get("at_chunk_index")
                     s = sessions.get(sid)
                     if s and question:
-                        if isinstance(at_chunk_index, int) and 0 <= at_chunk_index < len(s.chunks):
-                            # Client tells us the actual playback position. Clamp so we
-                            # never move backwards (a late CHUNK_PLAYED could still win).
-                            if at_chunk_index > s.current_chunk_index:
-                                s.mark_chunk_delivered(at_chunk_index)
                         # Cancel ALL in-flight work (prefetch + delivery + stream)
                         # before starting interrupt, so nothing holds the gpu_lock
                         _cancel_prefetches(sid)
                         _cancel_work_tasks(sid)
+                        if isinstance(at_chunk_index, int) and 0 <= at_chunk_index < len(s.chunks):
+                            # Client tells us the actual playback position. Never move
+                            # backwards (a late CHUNK_PLAYED could still win).
+                            if at_chunk_index >= s.current_chunk_index:
+                                s.mark_chunk_delivered(at_chunk_index)
+                                at_line = msg.get("at_line")
+                                if isinstance(at_line, int) and at_line >= 0:
+                                    s.cut_current_chunk_after(at_line)
                         # Non-blocking: spawn background task for interrupt
                         _spawn_work(sid, _handle_interrupt(websocket, s, question))
                     else:
@@ -393,12 +396,12 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
         })
         progress_cb = _make_progress_cb(websocket, session.session_id, f"chunk 1/{len(session.chunks)}")
         async with gpu_lock:
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[0], model=chunk_model,
                 quantize_llm=chunk_quantize,
                 on_progress=progress_cb, host_a_name=host_a_name,
             )
-        session.chunk_audio_files[0] = audio_file
+        session.chunk_audio_files[0] = audio
         session.state = SessionState.READY
 
         await _safe_send(websocket, {
@@ -413,8 +416,8 @@ async def _handle_ingest(websocket, msg: dict) -> PodcastSession:
             "type": "CHUNK_READY",
             "session_id": session.session_id,
             "chunk_index": 0,
-            "audio_url": audio_file,
-            "transcript": session.chunks[0],
+            "audio_url": audio.filename,
+            "transcript": audio.transcript(session.chunks[0]),
         })
         session.last_streamed_chunk_index = 0
 
@@ -461,7 +464,7 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 return
 
             if idx in session.chunk_audio_files:
-                audio_file = session.chunk_audio_files[idx]
+                audio = session.chunk_audio_files[idx]
             else:
                 chunk_model, chunk_quantize = resolve_preset(session.model_preset)
                 await _safe_send(websocket, {
@@ -473,14 +476,14 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 async with gpu_lock:
                     if sid not in sessions:
                         return
-                    audio_file = await generate_audio(
+                    audio = await generate_audio(
                         session.chunks[idx], model=chunk_model,
                         quantize_llm=chunk_quantize,
                         on_progress=progress_cb,
                         host_a_name=getattr(session, "host_a_name", None),
                         on_audio=_audio_relay(websocket, session, idx, session.chunks[idx]),
                     )
-                session.chunk_audio_files[idx] = audio_file
+                session.chunk_audio_files[idx] = audio
 
             if sid not in sessions:
                 return
@@ -489,8 +492,8 @@ async def _stream_chunks(websocket, session: PodcastSession, from_index: int) ->
                 "type": "CHUNK_READY",
                 "session_id": sid,
                 "chunk_index": idx,
-                "audio_url": audio_file,
-                "transcript": session.chunks[idx],
+                "audio_url": audio.filename,
+                "transcript": audio.transcript(session.chunks[idx]),
             })
             if not sent:
                 # WebSocket closed — stop eager streaming. The connection-close
@@ -553,7 +556,7 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
 
     # Check if audio is ready (from prefetch or previous generation)
     if next_idx in session.chunk_audio_files:
-        audio_file = session.chunk_audio_files[next_idx]
+        audio = session.chunk_audio_files[next_idx]
     else:
         # Generate on demand (prefetch missed or failed)
         log.info("On-demand generation for chunk %d", next_idx)
@@ -567,13 +570,13 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
         async with gpu_lock:
             if sid not in sessions:
                 return  # session gone while waiting for lock
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[next_idx], model=chunk_model,
                 quantize_llm=chunk_quantize,
                 on_progress=progress_cb,
                 host_a_name=getattr(session, "host_a_name", None),
             )
-        session.chunk_audio_files[next_idx] = audio_file
+        session.chunk_audio_files[next_idx] = audio
 
     if sid not in sessions:
         return
@@ -584,8 +587,8 @@ async def _deliver_next_chunk_inner(websocket, session: PodcastSession) -> None:
         "type": "CHUNK_READY",
         "session_id": sid,
         "chunk_index": next_idx,
-        "audio_url": audio_file,
-        "transcript": session.chunks[next_idx],
+        "audio_url": audio.filename,
+        "transcript": audio.transcript(session.chunks[next_idx]),
     })
 
     # Prefetch the chunk after next
@@ -621,7 +624,7 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
         async with gpu_lock:
             if session.session_id not in sessions:
                 return  # session gone while waiting for lock
-            audio_file, response_lines = await handle_interrupt(
+            audio, response_lines = await handle_interrupt(
                 session, question,
                 on_progress=progress_cb,
                 on_llm_progress=llm_progress,
@@ -634,8 +637,8 @@ async def _handle_interrupt(websocket, session: PodcastSession, question: str) -
         if not await _safe_send(websocket, {
             "type": "INTERRUPT_READY",
             "session_id": session.session_id,
-            "audio_url": audio_file,
-            "transcript": response_lines,
+            "audio_url": audio.filename,
+            "transcript": audio.transcript(response_lines),
         }):
             return
 
@@ -736,13 +739,13 @@ async def _prefetch_chunk(session: PodcastSession, chunk_idx: int) -> None:
         async with gpu_lock:
             if session.session_id not in sessions:
                 return  # session gone while waiting for lock
-            audio_file = await generate_audio(
+            audio = await generate_audio(
                 session.chunks[chunk_idx], model=chunk_model,
                 quantize_llm=chunk_quantize,
                 host_a_name=getattr(session, "host_a_name", None),
             )
-        session.chunk_audio_files[chunk_idx] = audio_file
-        log.info("Prefetched chunk %d: %s", chunk_idx, audio_file)
+        session.chunk_audio_files[chunk_idx] = audio
+        log.info("Prefetched chunk %d: %s", chunk_idx, audio.filename)
     except asyncio.CancelledError:
         log.info("Prefetch cancelled for chunk %d", chunk_idx)
     except Exception:

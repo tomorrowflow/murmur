@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 import websockets
@@ -62,13 +64,43 @@ def estimate_generation_time(text: str, model: str) -> float:
     return len(text) * rate + _OVERHEAD_SECS
 
 
-def format_for_vibevoice(chunk: list[dict], host_a_name: str | None = None) -> str:
+class GeneratedAudio(NamedTuple):
+    filename: str
+    # Line index → second at which it starts. Lines without a known start are missing.
+    line_starts: dict[int, float] = {}
+
+    def transcript(self, lines: list[dict]) -> list[dict]:
+        """The lines for the client, with `start` where it is known."""
+        return [
+            {**line, "start": self.line_starts[i]} if i in self.line_starts else line
+            for i, line in enumerate(lines)
+        ]
+
+
+def _tagged_lines(chunk: list[dict], host_a_name: str | None) -> list[tuple[str, str]]:
     host_a = host_a_name or cfg.HOST_A_NAME
-    lines = []
-    for turn in chunk:
-        tag = "[1]:" if turn["speaker"] == host_a else "[2]:"
-        lines.append(f"{tag} {turn['text']}")
-    return "\n".join(lines)
+    return [
+        # The node would turn [pause] into silence and split the turn there.
+        ("[1]:" if line["speaker"] == host_a else "[2]:", re.sub(r"\[pause(:\d+)?\]", " ", line["text"]).strip())
+        for line in chunk
+    ]
+
+
+def format_for_vibevoice(chunk: list[dict], host_a_name: str | None = None) -> str:
+    return "\n".join(f"{tag} {text}" for tag, text in _tagged_lines(chunk, host_a_name))
+
+
+def turn_first_lines(chunk: list[dict], host_a_name: str | None = None) -> list[int]:
+    """Index of the line each of the node's turns begins with.
+
+    The node speaks consecutive lines of one speaker as one turn and skips empty lines."""
+    first, previous = [], None
+    for i, (tag, text) in enumerate(_tagged_lines(chunk, host_a_name)):
+        if text:
+            if tag != previous:
+                first.append(i)
+            previous = tag
+    return first
 
 
 def resolve_preset(preset: str | None) -> tuple[str, str]:
@@ -100,10 +132,11 @@ async def generate_audio(
     on_progress: ProgressCallback = None,
     host_a_name: str | None = None,
     on_audio: AudioCallback = None,
-) -> str:
+) -> GeneratedAudio:
     """Generate audio for a script chunk via ComfyUI VibeVoice.
 
-    Returns the output filename (available at ComfyUI's output dir).
+    Returns the output filename (available at ComfyUI's output dir) and, if ComfyUI
+    has the streaming node, when each speaker turn starts.
     model/quantize_llm can be passed directly or resolved from a preset.
     on_progress(elapsed, estimated_total) is called periodically during generation.
     on_audio gets the audio while it is generated, if ComfyUI has the streaming node.
@@ -114,6 +147,18 @@ async def generate_audio(
     quantize_llm = quantize_llm or "full precision"
     text = format_for_vibevoice(chunk, host_a_name=host_a_name)
     estimated_secs = estimate_generation_time(text, model)
+
+    first_lines = turn_first_lines(chunk, host_a_name)
+    line_starts: dict[int, float] = {}
+
+    async def receive_audio(message: dict) -> None:
+        starts = {
+            first_lines[t["turn"]]: t["start"]
+            for t in message.get("turns", []) if t["turn"] < len(first_lines)
+        }
+        line_starts.update(starts)
+        if on_audio:
+            await on_audio(message, starts)
 
     workflow = _build_workflow(text, seed, model, quantize_llm, node=await _speech_node())
 
@@ -134,7 +179,7 @@ async def generate_audio(
     try:
         await _post_workflow(workflow, prompt_id, client_id)
         filename = await _wait_for_completion(
-            prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs, on_audio=on_audio,
+            prompt_id, ws=ws, on_progress=on_progress, estimated_secs=estimated_secs, on_audio=receive_audio,
         )
         finished = True
     finally:
@@ -147,7 +192,7 @@ async def generate_audio(
     mp3_filename = await _convert_to_mp3(filename)
 
     log.info("Audio generated: %s (seed=%d, model=%s)", mp3_filename, seed, model)
-    return mp3_filename
+    return GeneratedAudio(mp3_filename, line_starts)
 
 
 async def _cancel_prompt(prompt_id: str) -> None:
@@ -308,7 +353,7 @@ async def _wait_for_completion(
     timeout: float = 300,
     on_progress: ProgressCallback = None,
     estimated_secs: float = 30,
-    on_audio: AudioCallback = None,
+    on_audio: Callable[[dict], Awaitable[None]] | None = None,
 ) -> str:
     """Monitor ComfyUI via WebSocket for real-time progress. Returns output filename.
 
@@ -330,7 +375,7 @@ async def _ws_wait_for_completion(
     timeout: float,
     on_progress: ProgressCallback,
     estimated_secs: float = 30,
-    on_audio: AudioCallback = None,
+    on_audio: Callable[[dict], Awaitable[None]] | None = None,
 ) -> str:
     """Listen on pre-connected ComfyUI WebSocket for progress and completion events.
 

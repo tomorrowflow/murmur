@@ -12,3 +12,5 @@ docs/*.jpg
 docs/*.jpeg
 docs/*.docx
 docs/*.doc
+# Dictation extracts from scripts/collect-dictations.py hold personal messages
+murmur-dictations-*.jsonl

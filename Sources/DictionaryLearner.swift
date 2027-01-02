@@ -96,7 +96,7 @@ final class DictionaryLearner: ObservableObject {
                         continue
                     }
                     let terms = try DictionaryCSV.read(csv)
-                    offered += PersonalDictionaryStore.shared.offer(terms, source: source).count
+                    offered += PersonalDictionaryStore.shared.offer(terms, source: source, foundIn: batch).count
                 } catch {
                     failure = error.localizedDescription
                     NSLog("Dictionary: learning stopped at batch \(i + 1): \(error)")
@@ -174,7 +174,7 @@ final class DictionaryLearner: ObservableObject {
             // Words changed by hand before sending are corrections on their own, no LLM needed.
             let corrections = CorrectionFinder.corrections(pasted: dictated.text, field: prompt)
             if !corrections.isEmpty, CorrectionWatcher.isEnabled {
-                PersonalDictionaryStore.shared.offer(corrections, appName: "Claude Code")
+                PersonalDictionaryStore.shared.offer(corrections, appName: "Claude Code", dictated: dictated.text)
             }
             pendingPrompts[session] = prompt
         case "Stop":

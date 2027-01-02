@@ -54,8 +54,10 @@ struct ShortcutKeysSection: View {
         } header: {
             Text("Keyboard shortcuts")
         } footer: {
-            Text("Escape cancels a recording without pasting, and stops reading aloud.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Escape cancels a recording without pasting, and stops reading aloud.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 }
@@ -74,8 +76,10 @@ struct OptionKeySection: View {
         } header: {
             Text("Option-key double-tap")
         } footer: {
-            Text("Double-tap and hold an Option key to talk, and let go to stop. While holding Right Option, Return flips whether Return is pressed after pasting, for this dictation only. Left Option also interrupts Read Aloud, the podcast and draft editing while they run, even when OpenClaw is off.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Double-tap and hold an Option key to talk, and let go to stop. While holding Right Option, Return flips whether Return is pressed after pasting, for this dictation only. Left Option also interrupts Read Aloud, the podcast and draft editing while they run, even when OpenClaw is off.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 }
@@ -96,8 +100,10 @@ struct AudioWhileRecordingSection: View {
         } header: {
             Text("While recording")
         } footer: {
-            Text("Muting keeps a movie or call playing on this Mac out of your dictation; turning the volume down isn't enough, since speech recognition still picks up quiet playback word for word. Headphones are left alone. Pausing stops Music, Spotify or whatever owns Now Playing, and resumes it afterwards.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Muting keeps a movie or call playing on this Mac out of your dictation; turning the volume down isn't enough, since speech recognition still picks up quiet playback word for word. Headphones are left alone. Pausing stops Music, Spotify or whatever owns Now Playing, and resumes it afterwards.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 }
@@ -117,8 +123,10 @@ struct AudioDevicesSection: View {
         } header: {
             Text("Devices")
         } footer: {
-            Text("Recording through AirPods or other Bluetooth headphones switches them to a mono headset mode: playback sounds muffled while you speak, and each recording starts 1\u{2013}2 seconds late. With this on, Murmur records from the Mac\u{2019}s own microphone instead and the headphones keep playing normally. Applies when the microphone is set to System default.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Recording through AirPods or other Bluetooth headphones switches them to a mono headset mode: playback sounds muffled while you speak, and each recording starts 1\u{2013}2 seconds late. With this on, Murmur records from the Mac\u{2019}s own microphone instead and the headphones keep playing normally. Applies when the microphone is set to System default.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
         .onAppear { devices.refreshDeviceList() }
     }
@@ -154,8 +162,10 @@ struct CallCaptureSection: View {
         } header: {
             Text("After a call")
         } footer: {
-            Text("Start and stop capturing with the Capture Call shortcut (General) or from the menu bar. Transcripts appear in History.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Start and stop capturing with the Capture Call shortcut (General) or from the menu bar. Transcripts appear in History.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 }

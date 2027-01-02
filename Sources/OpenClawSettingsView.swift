@@ -77,8 +77,10 @@ struct OpenClawSettingsView: View {
                 } header: {
                     Text("Conversation")
                 } footer: {
-                    Text("Talk to OpenClaw by double-tapping and holding Left Option (General). To interrupt, do the same while it speaks. A follow-up plays a short chirp and stops listening after a pause.")
-                        .font(.caption).foregroundColor(.secondary)
+                    SettingsFooter {
+                        Text("Talk to OpenClaw by double-tapping and holding Left Option (General). To interrupt, do the same while it speaks. A follow-up plays a short chirp and stops listening after a pause.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
 
                 Section("Status") {

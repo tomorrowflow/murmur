@@ -129,7 +129,9 @@ struct ReadAloudVoiceSection: View {
         } header: {
             Text("Voice")
         } footer: {
-            Text(footer).font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text(footer).font(.caption).foregroundColor(.secondary)
+            }
         }
         .sheet(isPresented: $showingClone) {
             CloneVoiceSheet(model: model) { showingClone = false }
@@ -421,8 +423,10 @@ struct CloneVoiceSheet: View {
                         TextEditor(text: $transcript).font(.body).frame(minHeight: 60)
                     }
                 } footer: {
-                    Text("5 to 8 seconds of one person speaking in a quiet room sounds most like them. NeuTTS needs every word of the transcript to match the audio.")
-                        .font(.caption).foregroundColor(.secondary)
+                    SettingsFooter {
+                        Text("5 to 8 seconds of one person speaking in a quiet room sounds most like them. NeuTTS needs every word of the transcript to match the audio.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
 
                 Toggle("This is my voice, or I have the speaker's permission to clone it", isOn: $consent)

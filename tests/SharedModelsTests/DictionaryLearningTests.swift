@@ -55,4 +55,23 @@ final class DictionaryLearningTests: XCTestCase {
         XCTAssertTrue(text.contains(DictionaryLearningPrompt.instructions),
                       "Update docs/DICTIONARY-FROM-CHATS.md or DictionaryLearningPrompt.instructions so they match")
     }
+
+    func testExcerptShowsTheWordsAroundTheMisheardPhrase() {
+        let text = "Yesterday afternoon I asked cloud code to refactor the overlay, and it worked out fine."
+        XCTAssertEqual(DictationRecords.excerpt(of: "Cloud Code", in: text, radius: 20),
+                       "…afternoon I asked cloud code to refactor the…")
+        XCTAssertEqual(DictationRecords.excerpt(of: "cloud code", in: "cloud code works", radius: 20), "cloud code works")
+    }
+
+    func testExcerptMatchesWholeWordsOnly() {
+        XCTAssertNil(DictationRecords.excerpt(of: "rax", in: "the syntax is fine"))
+        XCTAssertEqual(DictationRecords.excerpt(of: "rax", in: "syntax, then rax opens", radius: 6), "…then rax opens")
+    }
+
+    func testExampleFallsBackToTheRawTranscript() {
+        let records = [DictationRecord(source: "murmur", time: nil, text: "Open OpenClaw now", raw: "Open open claw now",
+                                       reply: nil, app: nil)]
+        XCTAssertEqual(DictationRecords.example(of: "open claw", in: records), "Open open claw now")
+        XCTAssertNil(DictationRecords.example(of: "ghost tty", in: records))
+    }
 }

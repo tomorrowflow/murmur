@@ -178,8 +178,10 @@ struct HuggingFaceSection: View {
         } header: {
             Text("Hugging Face")
         } footer: {
-            Text("Needed to download NeuTTS, whose model is free but asks you to accept its terms. A read-only token is enough. It's kept in the Keychain and only sent to huggingface.co.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("Needed to download NeuTTS, whose model is free but asks you to accept its terms. A read-only token is enough. It's kept in the Keychain and only sent to huggingface.co.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 

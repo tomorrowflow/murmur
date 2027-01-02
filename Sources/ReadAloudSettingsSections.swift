@@ -57,7 +57,9 @@ struct LLMServerSection: View {
         } header: {
             Text("LLM")
         } footer: {
-            caption("Used by dictation cleanup, modes, translation, command mode, Claude Code recaps, Read Aloud answers and the dictionary. A server is any OpenAI-compatible one, such as Ollama; its API key is sent as a Bearer token. Claude uses the Anthropic API and bills your Console account. Keys are kept in the Keychain.")
+            SettingsFooter {
+                caption("Used by dictation cleanup, modes, translation, command mode, Claude Code recaps, Read Aloud answers and the dictionary. A server is any OpenAI-compatible one, such as Ollama; its API key is sent as a Bearer token. Claude uses the Anthropic API and bills your Console account. Keys are kept in the Keychain.")
+            }
         }
         .onAppear { viewModel.load() }
         .onChange(of: viewModel.ollamaModel) { viewModel.testResult = .idle }
@@ -159,7 +161,9 @@ struct WebSearchKeySection: View {
         } header: {
             Text("Web search")
         } footer: {
-            caption("Needed when Read Aloud answers or the podcast search the web. Get a key at ollama.com/settings/keys.")
+            SettingsFooter {
+                caption("Needed when Read Aloud answers or the podcast search the web. Get a key at ollama.com/settings/keys.")
+            }
         }
         .onAppear { viewModel.load() }
     }
@@ -180,7 +184,9 @@ struct ReadAloudAnswersSection: View {
         } header: {
             Text("Questions while reading")
         } footer: {
-            caption("Double-tap and hold Left Option while Murmur reads, including Claude Code recaps: reading stops, you ask a question, and Murmur answers about the text when you let go. Press Escape to stop reading. Reading and answers are in English; other languages are translated first. Web search needs the Ollama key in Accounts.")
+            SettingsFooter {
+                caption("Double-tap and hold Left Option while Murmur reads, including Claude Code recaps: reading stops, you ask a question, and Murmur answers about the text when you let go. Press Escape to stop reading. Reading and answers are in English; other languages are translated first. Web search needs the Ollama key in Accounts.")
+            }
         }
         .onAppear { viewModel.load() }
     }
@@ -216,7 +222,9 @@ struct DraftEditingSection: View {
         } header: {
             Text("Editor")
         } footer: {
-            caption("The Draft Editing shortcut (General) edits the open document by voice. Auto-detect tries TextMate first, then Obsidian. Obsidian needs the Murmur Bridge plugin in your vault.")
+            SettingsFooter {
+                caption("The Draft Editing shortcut (General) edits the open document by voice. Auto-detect tries TextMate first, then Obsidian. Obsidian needs the Murmur Bridge plugin in your vault.")
+            }
         }
         .onAppear {
             viewModel.load()

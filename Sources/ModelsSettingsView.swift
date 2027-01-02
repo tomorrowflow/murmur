@@ -44,7 +44,9 @@ struct ModelsSettingsView: View {
             } header: {
                 Text("Speech recognition")
             } footer: {
-                footnote("Murmur transcribes with the model marked In use. Only that one is kept in memory.")
+                SettingsFooter {
+                    footnote("Murmur transcribes with the model marked In use. Only that one is kept in memory.")
+                }
             }
 
             Section {
@@ -59,7 +61,9 @@ struct ModelsSettingsView: View {
             } header: {
                 Text("Read Aloud voices")
             } footer: {
-                footnote("Choose the engine and voice under Read Aloud. Cloning a voice with NeuTTS downloads its voice encoder (about 50 MB) the first time.")
+                SettingsFooter {
+                    footnote("Choose the engine and voice under Read Aloud. Cloning a voice with NeuTTS downloads its voice encoder (about 50 MB) the first time.")
+                }
             }
 
             if oldParakeetSize > 0 { leftovers }
@@ -94,7 +98,9 @@ struct ModelsSettingsView: View {
         } header: {
             Text("Which model should I use?")
         } footer: {
-            footnote("Every model runs on this Mac. Your audio never leaves it; models are downloaded once from Hugging Face.")
+            SettingsFooter {
+                footnote("Every model runs on this Mac. Your audio never leaves it; models are downloaded once from Hugging Face.")
+            }
         }
     }
 

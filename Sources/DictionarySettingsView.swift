@@ -16,24 +16,17 @@ struct DictionarySettingsView: View {
     @State private var newCue = ""
     @State private var newSnippet = ""
     @State private var transferMessage: String?
+    @State private var editing: PersonalDictionaryStore.Suggestion?
 
     var body: some View {
         Form {
             if !store.suggestions.isEmpty {
                 Section {
                     ForEach(store.suggestions) { s in
-                        HStack {
-                            Text(s.from).strikethrough().foregroundColor(.secondary)
-                            Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
-                            Text(s.to).fontWeight(.medium)
-                            if let origin = s.source ?? s.appName.map({ "in \($0)" }) {
-                                Text(origin).font(.caption).foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Button("Add") { store.accept(s) }
-                            Button("Dismiss") { store.dismiss(s) }
-                        }
-                        .help(s.context ?? "")
+                        SuggestionRow(suggestion: s,
+                                      add: { store.accept(s) },
+                                      edit: { editing = s },
+                                      dismiss: { store.dismiss(s) })
                     }
                     if store.suggestions.count > 1 {
                         HStack {
@@ -45,8 +38,10 @@ struct DictionarySettingsView: View {
                 } header: {
                     Text("Suggestions (\(store.suggestions.count))")
                 } footer: {
-                    Text("Misheard words Murmur learned, and corrections you made after it pasted. Adding one replaces the left spelling with the right one in future dictations, wherever it appears.")
-                        .font(.caption).foregroundColor(.secondary)
+                    SettingsFooter {
+                        Text("Misheard words Murmur learned, and corrections you made after it pasted. Adding one turns what Murmur heard (left) into the word on the right in future dictations, wherever it appears.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
             }
 
@@ -92,8 +87,10 @@ struct DictionarySettingsView: View {
             } header: {
                 Text("Words")
             } footer: {
-                Text("Whole words or phrases, in any capitals. Leave \u{201C}Heard as\u{201D} empty to only tell the LLM cleanup the spelling. To add a word from any app, select it and choose Services → Add to Murmur Dictionary from the right-click menu. Import and Export use the same CSV file as the whishper-reloaded dictionary (Term, Sounds like, Context); snippets are not included.")
-                    .font(.caption).foregroundColor(.secondary)
+                SettingsFooter {
+                    Text("Whole words or phrases, in any capitals. Leave \u{201C}Heard as\u{201D} empty to only tell the LLM cleanup the spelling. To add a word from any app, select it and choose Services → Add to Murmur Dictionary from the right-click menu. Import and Export use the same CSV file as the whishper-reloaded dictionary (Term, Sounds like, Context); snippets are not included.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
 
             Section {
@@ -126,8 +123,10 @@ struct DictionarySettingsView: View {
             } header: {
                 Text("Snippets")
             } footer: {
-                Text("Say the phrase on its own and the text is pasted instead; say it inside a sentence and it's replaced there.")
-                    .font(.caption).foregroundColor(.secondary)
+                SettingsFooter {
+                    Text("Say the phrase on its own and the text is pasted instead; say it inside a sentence and it's replaced there.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
 
             learnSection
@@ -137,8 +136,10 @@ struct DictionarySettingsView: View {
             Section {
                 Toggle("Learn from corrections I make after pasting", isOn: $learn)
             } footer: {
-                Text("A few seconds after pasting, Murmur looks at the text field again and suggests the words you corrected. It never reads password fields, skips dictations sent with Return, and keeps only the word pairs.")
-                    .font(.caption).foregroundColor(.secondary)
+                SettingsFooter {
+                    Text("A few seconds after pasting, Murmur looks at the text field again and suggests the words you corrected. It never reads password fields, skips dictations sent with Return, and keeps only the word pairs.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -153,7 +154,15 @@ struct DictionarySettingsView: View {
                 Text("\(Set(words.map { DictionaryCSV.key($0.written) }).count) terms become \(Set(proposal.map { DictionaryCSV.key($0.written) }).count), with \(proposal.filter { !$0.spoken.isEmpty }.count) misheard spellings (now \(words.filter { !$0.spoken.isEmpty }.count)). A copy of the current dictionary is kept.")
             }
         }
-        .onAppear(perform: takePending)
+        .sheet(item: $editing) { s in
+            SuggestionEditor(suggestion: s,
+                             add: { store.acceptEdited($0); editing = nil },
+                             cancel: { editing = nil })
+        }
+        .onAppear {
+            takePending()
+            store.fillMissingExamples(from: DictionaryLearner.historyRecords())
+        }
         .onChange(of: store.pendingWritten) { takePending() }
     }
 
@@ -231,8 +240,10 @@ struct DictionarySettingsView: View {
         } header: {
             Text("Learn misheard words")
         } footer: {
-            Text("An LLM reads what you dictated and Claude's replies, finds the words speech recognition got wrong, and puts them in Suggestions. Files come from scripts/collect-dictations.py or History → Export for Dictionary on another Mac. With the Claude Code dictionary hook (Settings → Claude Code), prompts you dictate are learned from as you work. Claude uses the API key in Settings → Accounts.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("An LLM reads what you dictated and Claude's replies, finds the words speech recognition got wrong, and puts them in Suggestions. Files come from scripts/collect-dictations.py or History → Export for Dictionary on another Mac. With the Claude Code dictionary hook (Settings → Claude Code), prompts you dictate are learned from as you work. Claude uses the API key in Settings → Accounts.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -287,6 +298,122 @@ private extension String {
 }
 
 /// Settings → Dictionary: let Parakeet listen for the Dictionary's words (extra ~100 MB model).
+/// One suggestion: what Murmur heard → what it becomes, where it was found, and what the word is.
+private struct SuggestionRow: View {
+    let suggestion: PersonalDictionaryStore.Suggestion
+    let add: () -> Void
+    let edit: () -> Void
+    let dismiss: () -> Void
+    @State private var showsContext = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(suggestion.from).foregroundColor(.secondary)
+                    Image(systemName: "arrow.right").font(.caption).foregroundColor(.secondary)
+                    Text(suggestion.to).fontWeight(.medium)
+                    Button { showsContext.toggle() } label: {
+                        Image(systemName: "info.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("What this word is and where it was found")
+                    .popover(isPresented: $showsContext, arrowEdge: .bottom) { details }
+                }
+                if let origin {
+                    Text(origin).font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Spacer()
+            Button("Add", action: add)
+            Button("Edit…", action: edit)
+            Button("Dismiss", action: dismiss)
+        }
+    }
+
+    private var origin: String? {
+        if let source = suggestion.source { return "Found in \(source)" }
+        return suggestion.appName.map { "You corrected it in \($0)" } ?? "You corrected it after pasting"
+    }
+
+    private var details: some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+            GridRow {
+                Text("Heard as").foregroundColor(.secondary)
+                Text(suggestion.from)
+            }
+            GridRow {
+                Text("Becomes").foregroundColor(.secondary)
+                Text(suggestion.to).fontWeight(.medium)
+            }
+            if let example = suggestion.example {
+                GridRow(alignment: .top) {
+                    Text("You said").foregroundColor(.secondary)
+                    Text("\u{201C}\(example)\u{201D}").italic()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            GridRow(alignment: .top) {
+                Text("What it is").foregroundColor(.secondary)
+                Text(suggestion.context.flatMap { $0.isEmpty ? nil : $0 } ?? "No description")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let origin {
+                GridRow {
+                    Text("Source").foregroundColor(.secondary)
+                    Text(origin)
+                }
+            }
+        }
+        .font(.callout)
+        .frame(width: 300, alignment: .leading)
+        .padding(12)
+    }
+}
+
+/// Correct a suggestion before adding it.
+private struct SuggestionEditor: View {
+    @State private var suggestion: PersonalDictionaryStore.Suggestion
+    @State private var context: String
+    let add: (PersonalDictionaryStore.Suggestion) -> Void
+    let cancel: () -> Void
+
+    init(suggestion: PersonalDictionaryStore.Suggestion,
+         add: @escaping (PersonalDictionaryStore.Suggestion) -> Void, cancel: @escaping () -> Void) {
+        _suggestion = State(initialValue: suggestion)
+        _context = State(initialValue: suggestion.context ?? "")
+        self.add = add
+        self.cancel = cancel
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit Suggestion").font(.headline)
+            Form {
+                TextField("Heard as", text: $suggestion.from)
+                TextField("Becomes", text: $suggestion.to)
+                TextField("What it is", text: $context, axis: .vertical).lineLimit(2...4)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    var edited = suggestion
+                    edited.from = edited.from.trimmingCharacters(in: .whitespacesAndNewlines)
+                    edited.to = edited.to.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmed = context.trimmingCharacters(in: .whitespacesAndNewlines)
+                    edited.context = trimmed.isEmpty ? nil : trimmed
+                    add(edited)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(suggestion.to.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+}
+
 private struct ParakeetBoostSection: View {
     @AppStorage(VocabularyBooster.enabledKey) private var enabled = true
     @State private var downloaded = VocabularyBooster.isDownloaded
@@ -314,8 +441,10 @@ private struct ParakeetBoostSection: View {
         } header: {
             Text("Recognition")
         } footer: {
-            Text("A small second model listens for each word in the list and fixes Parakeet\u{2019}s spelling from the audio, even for mishearings you never added (\u{201C}Nematrin\u{201D} \u{2192} Nemotron). It's trained on English, adds a moment to each dictation, and works with Parakeet only, not WhisperKit.")
-                .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("A small second model listens for each word in the list and fixes Parakeet\u{2019}s spelling from the audio, even for mishearings you never added (\u{201C}Nematrin\u{201D} \u{2192} Nemotron). It's trained on English, adds a moment to each dictation, and works with Parakeet only, not WhisperKit.")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 

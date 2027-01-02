@@ -98,6 +98,53 @@ public enum DictationRecords {
 
 /// The instructions that turn dictated messages into a dictionary CSV. The same text is in
 /// docs/DICTIONARY-FROM-CHATS.md for use in Claude Code or on claude.ai; a test keeps them equal.
+extension DictationRecords {
+    /// The words around the first place `phrase` was said, as the speech model wrote it:
+    /// in the sent text, or else in the raw transcript the cleanup corrected.
+    public static func example(of phrase: String, in records: [DictationRecord], radius: Int = 50) -> String? {
+        for record in records {
+            if let found = excerpt(of: phrase, in: record.text, radius: radius) { return found }
+        }
+        for record in records {
+            if let raw = record.raw, let found = excerpt(of: phrase, in: raw, radius: radius) { return found }
+        }
+        return nil
+    }
+
+    /// About `radius` characters on each side of `phrase`, cut at word boundaries. Matches whole
+    /// words only, ignoring case and accents.
+    public static func excerpt(of phrase: String, in text: String, radius: Int = 50) -> String? {
+        let phrase = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty else { return nil }
+        var searchRange = text.startIndex..<text.endIndex
+        while let match = text.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive], range: searchRange) {
+            let before = match.lowerBound > text.startIndex ? text[text.index(before: match.lowerBound)] : " "
+            let after = match.upperBound < text.endIndex ? text[match.upperBound] : " "
+            guard before.isLetter || before.isNumber || after.isLetter || after.isNumber else {
+                return snippet(around: match, in: text, radius: radius)
+            }
+            searchRange = match.upperBound..<text.endIndex
+        }
+        return nil
+    }
+
+    private static func snippet(around match: Range<String.Index>, in text: String, radius: Int) -> String {
+        var start = text.index(match.lowerBound, offsetBy: -radius, limitedBy: text.startIndex) ?? text.startIndex
+        var end = text.index(match.upperBound, offsetBy: radius, limitedBy: text.endIndex) ?? text.endIndex
+        // Cut inside a word: move to the next whole word.
+        if start > text.startIndex, !text[text.index(before: start)].isWhitespace,
+           let space = text[start..<match.lowerBound].firstIndex(where: \.isWhitespace) {
+            start = text.index(after: space)
+        }
+        if end < text.endIndex, !text[end].isWhitespace,
+           let space = text[match.upperBound..<end].lastIndex(where: \.isWhitespace) {
+            end = space
+        }
+        let body = text[start..<end].split(whereSeparator: \.isNewline).joined(separator: " ")
+        return (start > text.startIndex ? "…" : "") + body + (end < text.endIndex ? "…" : "")
+    }
+}
+
 public enum DictionaryLearningPrompt {
     public static let instructions = """
     The attached .jsonl files hold messages I dictated with speech recognition, one JSON object

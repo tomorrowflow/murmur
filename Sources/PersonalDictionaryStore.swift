@@ -10,13 +10,15 @@ final class PersonalDictionaryStore: ObservableObject {
 
     struct Suggestion: Codable, Identifiable, Equatable {
         var id = UUID()
-        let from: String
-        let to: String
+        var from: String
+        var to: String
         let appName: String?
         /// Where it was learned: "History", a file name, "Claude Code"; nil for a correction seen after pasting.
         var source: String? = nil
         /// What the word is, as the LLM described it.
         var context: String? = nil
+        /// The words around where it was said, from Murmur's own dictation.
+        var example: String? = nil
     }
 
     private struct File: Codable {
@@ -86,11 +88,14 @@ final class PersonalDictionaryStore: ObservableObject {
 
     /// Adds the corrections not already known, offered or dismissed; returns the new ones.
     @discardableResult
-    func offer(_ corrections: [CorrectionFinder.Correction], appName: String?) -> [Suggestion] {
+    func offer(_ corrections: [CorrectionFinder.Correction], appName: String?, dictated: String? = nil) -> [Suggestion] {
         let known = Set(entries.map { Self.key($0.spoken, $0.written) })
             .union(suggestions.map { Self.key($0.from, $0.to) }).union(dismissed)
         let fresh = corrections.filter { !known.contains(Self.key($0.from, $0.to)) }
-            .map { Suggestion(from: $0.from, to: $0.to, appName: appName) }
+            .map { c in
+                Suggestion(from: c.from, to: c.to, appName: appName,
+                           example: dictated.flatMap { DictationRecords.excerpt(of: c.from, in: $0) })
+            }
         if !fresh.isEmpty { suggestions.append(contentsOf: fresh) }
         return fresh
     }
@@ -98,7 +103,7 @@ final class PersonalDictionaryStore: ObservableObject {
     /// Offers the misheard spellings of learned terms; returns the new suggestions. A term
     /// without misheard spellings teaches nothing to correct and is left out.
     @discardableResult
-    func offer(_ terms: [DictionaryCSV.Term], source: String) -> [Suggestion] {
+    func offer(_ terms: [DictionaryCSV.Term], source: String, foundIn records: [DictationRecord] = []) -> [Suggestion] {
         let taken = Set(entries.filter { $0.kind == .word && !$0.spoken.isEmpty }.map { DictionaryCSV.key($0.spoken) })
         let known = Set(entries.map { Self.key($0.spoken, $0.written) })
             .union(suggestions.map { Self.key($0.from, $0.to) }).union(dismissed)
@@ -109,7 +114,8 @@ final class PersonalDictionaryStore: ObservableObject {
                 && !known.contains(Self.key(variant, term.term))
                 && !fresh.contains(where: { DictionaryCSV.key($0.from) == DictionaryCSV.key(variant) }) {
                 fresh.append(Suggestion(from: variant, to: term.term, appName: nil, source: source,
-                                        context: term.context.isEmpty ? nil : term.context))
+                                        context: term.context.isEmpty ? nil : term.context,
+                                        example: DictationRecords.example(of: variant, in: records)))
             }
         }
         if !fresh.isEmpty { suggestions.append(contentsOf: fresh) }
@@ -127,6 +133,27 @@ final class PersonalDictionaryStore: ObservableObject {
         let merged = DictionaryCSV.merge(terms, into: entries).entries
         suggestions.removeAll { ids.contains($0.id) }
         entries = merged
+    }
+
+    /// Finds an example for suggestions that have none, such as those learned before examples were kept.
+    func fillMissingExamples(from records: [DictationRecord]) {
+        guard suggestions.contains(where: { $0.example == nil }), !records.isEmpty else { return }
+        var changed = false
+        var filled = suggestions
+        for i in filled.indices where filled[i].example == nil {
+            if let example = DictationRecords.example(of: filled[i].from, in: records) {
+                filled[i].example = example
+                changed = true
+            }
+        }
+        if changed { suggestions = filled }
+    }
+
+    /// Adds a suggestion the user corrected first.
+    func acceptEdited(_ s: Suggestion) {
+        guard let index = suggestions.firstIndex(where: { $0.id == s.id }) else { return }
+        suggestions[index] = s
+        acceptAll([s])
     }
 
     func dismiss(_ s: Suggestion) {
@@ -151,7 +178,8 @@ final class PersonalDictionaryStore: ObservableObject {
 
 /// After a dictation is pasted, looks at the text field again a little later and turns the
 /// words the user corrected into dictionary suggestions. Only reads the field Murmur pasted into,
-/// never password fields, and keeps nothing but the corrected word pairs.
+/// never password fields. It keeps the corrected word pairs and a few words of Murmur's own
+/// dictation around each one, nothing of the field.
 enum CorrectionWatcher {
     static let enabledKey = "dictionary.learnFromCorrections"
     static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
@@ -164,7 +192,7 @@ enum CorrectionWatcher {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 guard let field = focusedText(pid: pid) else { return }
                 let corrections = CorrectionFinder.corrections(pasted: pasted, field: field)
-                let fresh = PersonalDictionaryStore.shared.offer(corrections, appName: name)
+                let fresh = PersonalDictionaryStore.shared.offer(corrections, appName: name, dictated: pasted)
                 guard let first = fresh.first else { return }
                 let more = fresh.count > 1 ? " and \(fresh.count - 1) more" : ""
                 AppNotifier.notify(

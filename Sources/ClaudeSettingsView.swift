@@ -57,7 +57,9 @@ struct ClaudeSettingsView: View {
         } header: {
             Text("Hooks")
         } footer: {
-            Text("Murmur adds its hooks to ~/.claude/settings.json and keeps your other settings. The previous file is saved as settings.json.murmur-backup. Claude Code sessions that are already running pick up the change after a restart.")
+            SettingsFooter {
+                Text("Murmur adds its hooks to ~/.claude/settings.json and keeps your other settings. The previous file is saved as settings.json.murmur-backup. Claude Code sessions that are already running pick up the change after a restart.")
+            }
         }
 
         Section {
@@ -75,7 +77,9 @@ struct ClaudeSettingsView: View {
         } header: {
             Text("Recaps")
         } footer: {
-            Text("Turn recaps off when you don't want them for a while: the hook stays installed and Murmur ignores it. You can also switch them from the menu bar. With \"Reply by voice\", the mic opens after the recap and your answer goes into the terminal Claude Code runs in.")
+            SettingsFooter {
+                Text("Turn recaps off when you don't want them for a while: the hook stays installed and Murmur ignores it. You can also switch them from the menu bar. With \"Reply by voice\", the mic opens after the recap and your answer goes into the terminal Claude Code runs in.")
+            }
         }
 
         Section {
@@ -84,9 +88,11 @@ struct ClaudeSettingsView: View {
         } header: {
             Text("Tools")
         } footer: {
-            Text(hooks.approvals == .notInstalled
-                 ? "Install the tool approval hook above to use this."
-                 : "On: Claude Code runs tools without asking, and each approval is logged in History → Approvals. Off: Claude Code asks as usual.")
+            SettingsFooter {
+                Text(hooks.approvals == .notInstalled
+                     ? "Install the tool approval hook above to use this."
+                     : "On: Claude Code runs tools without asking, and each approval is logged in History → Approvals. Off: Claude Code asks as usual.")
+            }
         }
     }
 

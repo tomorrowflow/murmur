@@ -57,7 +57,9 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Recording")
             } footer: {
-                caption("Live text uses the Nemotron model from Models; what gets pasted still comes from your speech recognition model.")
+                SettingsFooter {
+                    caption("Live text uses the Nemotron model from Models; what gets pasted still comes from your speech recognition model.")
+                }
             }
 
             Section {
@@ -67,7 +69,9 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Pasting")
             } footer: {
-                caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied. Escape stops any dictation, reading or cleanup; nothing is pasted, and a cancelled dictation is dropped unless you keep it, in which case it's transcribed in the background and saved to History only.")
+                SettingsFooter {
+                    caption("Hold Right Option and press Return to flip the Return setting for one dictation; modes can also set it per app. Leaving the transcript on the clipboard helps with Screen Sharing and Universal Clipboard, but replaces what you had copied. Escape stops any dictation, reading or cleanup; nothing is pasted, and a cancelled dictation is dropped unless you keep it, in which case it's transcribed in the background and saved to History only.")
+                }
             }
 
             Section {
@@ -81,7 +85,9 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Language")
             } footer: {
-                caption("Language is used by WhisperKit; Parakeet v3 detects its 25 European languages by itself, Parakeet v2 is English only. Translation uses the LLM from Accounts; modes can choose their own target.")
+                SettingsFooter {
+                    caption("Language is used by WhisperKit; Parakeet v3 detects its 25 European languages by itself, Parakeet v2 is English only. Translation uses the LLM from Accounts; modes can choose their own target.")
+                }
             }
 
             Section {
@@ -95,7 +101,9 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Cleanup")
             } footer: {
-                caption("Filler sounds are removed on this Mac, without the LLM; words that can mean something, like \u{201C}so\u{201D} or \u{201C}mhm\u{201D}, stay. The LLM cleanup from Accounts runs when a mode matches, a translation is set, or the long-dictation cleanup is on. It also removes filler words, fixes punctuation and follows your instructions.")
+                SettingsFooter {
+                    caption("Filler sounds are removed on this Mac, without the LLM; words that can mean something, like \u{201C}so\u{201D} or \u{201C}mhm\u{201D}, stay. The LLM cleanup from Accounts runs when a mode matches, a translation is set, or the long-dictation cleanup is on. It also removes filler words, fixes punctuation and follows your instructions.")
+                }
             }
 
             Section {
@@ -126,8 +134,10 @@ struct DictationSettingsView: View {
             } header: {
                 Text("Modes")
             } footer: {
-                Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation. With the cleanup, the LLM also gets the app\u{2019}s name and the window title (the page title in a browser); the selected text and the clipboard only for modes that turn them on.")
-                    .font(.caption).foregroundColor(.secondary)
+                SettingsFooter {
+                    Text("A mode rewrites your dictation with its own instructions when you dictate into one of its apps or websites. A website match wins over an app match. Modes use the LLM from Accounts; if it can't be reached, the raw transcript is pasted. Website matching asks once for permission to control your browser. While recording, press Option+Tab to step through the modes (and \u{201C}No mode\u{201D}) for that one dictation. With the cleanup, the LLM also gets the app\u{2019}s name and the window title (the page title in a browser); the selected text and the clipboard only for modes that turn them on.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -258,8 +268,10 @@ private struct ModeEditor: View {
                 } header: {
                     Text("Websites")
                 } footer: {
-                    Text("Comma-separated. Subdomains match too. Works in Safari, Chrome, Arc, Brave, Edge, Vivaldi and Opera.")
-                        .font(.caption).foregroundColor(.secondary)
+                    SettingsFooter {
+                        Text("Comma-separated. Subdomains match too. Works in Safari, Chrome, Arc, Brave, Edge, Vivaldi and Opera.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -411,12 +423,14 @@ private struct SkillSection: View {
         } header: {
             Text("Skill")
         } footer: {
-            Text("""
-            A skill's instructions (its SKILL.md) shape this mode's text. With a check, Murmur runs the \
-            script on every draft with the text on standard input. Exit code 1 with output means \
-            findings, and the LLM gets one round to fix them. Scripts run on your Mac, up to 10 seconds.
-            """)
-            .font(.caption).foregroundColor(.secondary)
+            SettingsFooter {
+                Text("""
+                A skill's instructions (its SKILL.md) shape this mode's text. With a check, Murmur runs the \
+                script on every draft with the text on standard input. Exit code 1 with output means \
+                findings, and the LLM gets one round to fix them. Scripts run on your Mac, up to 10 seconds.
+                """)
+                .font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 
